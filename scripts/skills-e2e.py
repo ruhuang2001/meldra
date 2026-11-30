@@ -151,6 +151,30 @@ class Harness:
             catalog = self.catalog(label, workspace, env)
             self.check(label + ' is bounded', (0 if label == 'candidate-limit' else 1) <= len(catalog['skills']) <= (256 if label == 'candidate-limit' else 65) and bool(catalog['warnings']), len(catalog['skills']))
 
+    def plugin_entry_limit(self):
+        base = self.runtime / 'plugin-entry-limit'
+        workspace, state, home = [base / part for part in ('workspace', 'state', 'home')]
+        for path in (workspace, state, home):
+            path.mkdir(parents=True, mode=0o700)
+        env = dict(self.env, HOME=str(home), MELDRA_HOME=str(state))
+        native = workspace / '.agents/skills'
+        self.skill(native, 'workspace-skill')
+        for i in range(254):
+            (native / f'entry-{i}').touch()
+        plugin = state / 'plugins/budget'
+        dump(plugin / 'plugin.json', {'$schema': 'https://agent-plugins.org/schemas/1.0.0/plugin.schema.json', 'name': 'budget'})
+        self.skill(plugin / 'skills', 'first')
+        self.skill(plugin / 'skills', 'second')
+        self.command('enable-budget-plugin', ['plugins', 'enable', 'budget'], env=env)
+        over = self.catalog('plugin-over-entry-limit', workspace, env)
+        self.check('oversized plugin skill root is skipped as a whole',
+                   [s['name'] for s in over['skills']] == ['workspace-skill'] and
+                   any('discovery limit' in warning for warning in over['warnings']), over)
+        (native / 'entry-0').unlink()
+        exact = self.catalog('plugin-at-entry-limit', workspace, env)
+        self.check('exactly fitting plugin skill root is included',
+                   [s['name'] for s in exact['skills']] == ['first', 'second', 'workspace-skill'] and not exact['warnings'], exact)
+
     def presentation(self):
         for flag in ('-h', '--help'):
             self.check('skills ' + flag + ' prints usage', 'Usage: meldra skills' in self.command('help-' + flag.lstrip('-'), ['skills', flag]))
@@ -418,6 +442,7 @@ def main():
     try:
         harness.build()
         harness.discovery()
+        harness.plugin_entry_limit()
         harness.presentation()
         harness.interaction()
         harness.protected_boundaries()

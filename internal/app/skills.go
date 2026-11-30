@@ -198,6 +198,9 @@ func discoverSkills(ctx context.Context, workspace *Workspace, paths ConfigPaths
 			}
 		}
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	slices.SortFunc(catalog.Skills, func(a, b skill) int { return strings.Compare(a.Name, b.Name) })
 	if _, err := canonicalSkillHome(paths.Home); err == nil {
 		catalog.Warnings = filterSkillWarnings(catalog.Warnings, paths)

@@ -900,14 +900,14 @@ func discoverPluginSkills(ctx context.Context, canonicalRoot, pluginName string,
 	if readErr != nil && !errors.Is(readErr, io.EOF) {
 		return nil, true, []string{fmt.Sprintf("%s: skills disabled: %s", skillsPath, readErr)}, nil
 	}
-	var warnings []string
 	if len(children) > *remaining {
-		warnings = append(warnings, fmt.Sprintf("%s: discovery limit of %d entries exceeded; extra entries skipped", skillsPath, maxSkillEntries))
-		children = children[:*remaining]
+		*remaining = 0
+		return nil, true, []string{fmt.Sprintf("%s: discovery limit of %d entries exceeded; this and later skill roots skipped", skillsPath, maxSkillEntries)}, nil
 	}
 	*remaining -= len(children)
 	slices.SortFunc(children, func(a, b fs.DirEntry) int { return strings.Compare(a.Name(), b.Name()) })
 	var skills []skill
+	var warnings []string
 	for _, child := range children {
 		if err := ctx.Err(); err != nil {
 			return nil, false, nil, err

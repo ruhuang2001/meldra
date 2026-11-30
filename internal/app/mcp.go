@@ -2,6 +2,7 @@ package app
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -408,17 +409,22 @@ func connectMCPServer(ctx context.Context, paths ConfigPaths, name string, confi
 }
 
 func newMCPCommand(config mcpServerConfig, workspace *Workspace) *exec.Cmd {
-	command := exec.Command(config.Command, config.Args...)
-	if config.cwd != "" {
-		command.Dir = config.cwd
-	} else {
-		command.Dir = workspace.root
-	}
-	command.WaitDelay = time.Second
+	dir := cmp.Or(config.cwd, workspace.root)
 	if config.fromPlugin {
-		command.Env = buildPluginSubprocessEnv(config.Env, config.pluginRoot, config.pluginData)
-		return command
+		env := buildPluginSubprocessEnv(config.Env, config.pluginRoot, config.pluginData)
+		path := config.Command
+		var err error
+		if !filepath.IsAbs(path) {
+			path, err = lookupPluginCommand(path, dir, env)
+		}
+		return &exec.Cmd{
+			Path: path, Args: append([]string{config.Command}, config.Args...),
+			Dir: dir, Env: env, WaitDelay: time.Second, Err: err,
+		}
 	}
+	command := exec.Command(config.Command, config.Args...)
+	command.Dir = dir
+	command.WaitDelay = time.Second
 	if configuredPath, ok := config.Env["PATH"]; ok && filepath.Base(config.Command) == config.Command && configuredPath != os.Getenv("PATH") {
 		command.Err = fmt.Errorf("MCP commands with a configured PATH must use an absolute command path")
 	}
@@ -432,6 +438,32 @@ func newMCPCommand(config mcpServerConfig, workspace *Workspace) *exec.Cmd {
 		command.Env = append(command.Env, key+"="+config.Env[key])
 	}
 	return command
+}
+
+func lookupPluginCommand(name, cwd string, env []string) (string, error) {
+	var path string
+	for _, entry := range env {
+		key, value, _ := strings.Cut(entry, "=")
+		if normalizeEnvKey(key) == "PATH" {
+			path = value
+			break
+		}
+	}
+	for _, dir := range filepath.SplitList(path) {
+		candidate := filepath.Join(dir, name)
+		if !filepath.IsAbs(dir) {
+			candidate = filepath.Join(cwd, candidate)
+		}
+		resolved, err := exec.LookPath(candidate)
+		if err != nil {
+			continue
+		}
+		if !filepath.IsAbs(dir) {
+			return "", exec.ErrDot
+		}
+		return resolved, nil
+	}
+	return "", exec.ErrNotFound
 }
 
 func sanitizeMCPNamePrefix(server string, maxLen int) string {

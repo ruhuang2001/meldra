@@ -101,8 +101,10 @@ Meldra follows the Agent Plugins 1.0.0 specification:
   writable `PLUGIN_DATA` directory (`$MELDRA_HOME/plugin-data/<name>`) created
   before launch. `${PLUGIN_ROOT}` and `${PLUGIN_DATA}` expand in a single
   non-recursive pass in `args`, `env` values, and `cwd` only. Configured `env`
-  overlays Meldra's sanitized base environment; `OPENAI_API_KEY` is never
-  inherited.
+  overlays Meldra's sanitized base environment. A bare command such as `node`
+  uses the resulting `PATH`. Use absolute directories in `PATH` or specify a
+  bundled command such as `./bin/server`. Meldra rejects a bare command that
+  resolves through a relative directory. `OPENAI_API_KEY` is never inherited.
 - **Remote headers and origins:** Configured `headers` are literal values sent
   only to the configured origin. Client-generated HTTP, MCP, and authorization
   headers take precedence. Redirects are disabled, and configured headers are

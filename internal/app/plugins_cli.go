@@ -276,7 +276,7 @@ func runPluginsInspect(ctx context.Context, args []string, output io.Writer) err
 		}
 	}
 	if loaded.SkillsDisabled {
-		if _, err := fmt.Fprintln(output, "Skills: disabled (invalid location)"); err != nil {
+		if _, err := fmt.Fprintln(output, "Skills: disabled (see warnings)"); err != nil {
 			return err
 		}
 	} else {

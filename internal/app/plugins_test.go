@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -1217,18 +1218,26 @@ func TestPluginCLIModesShadowingAndStdioDataCWD(t *testing.T) {
 	writeFileMode(t, filepath.Join(dir, "skills", "unique", "SKILL.md"), "---\nname: unique\ndescription: unique plugin skill\n---\nUnique body\n", 0o600)
 	scriptPath := filepath.Join(dir, "server.py")
 	writeFileMode(t, scriptPath, testPluginStdioServerScript, 0o700)
-	writeFileMode(t, filepath.Join(dir, "mcp.json"), `{
+	python, err := exec.LookPath("python3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtimeDir := t.TempDir()
+	if err := os.Symlink(python, filepath.Join(runtimeDir, "plugin-python")); err != nil {
+		t.Fatal(err)
+	}
+	writeFileMode(t, filepath.Join(dir, "mcp.json"), fmt.Sprintf(`{
 		"$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
 		"mcpServers": {
 			"bare": {
 				"type": "stdio",
-				"command": "python3",
+				"command": "plugin-python",
 				"args": ["${PLUGIN_ROOT}/server.py"],
 				"cwd": "${PLUGIN_DATA}",
-				"env": {"CUSTOM_VAR": "overlay", "PATH": "/custom/bin"}
+				"env": {"CUSTOM_VAR": "overlay", "PATH": %q}
 			}
 		}
-	}`, 0o600)
+	}`, runtimeDir), 0o600)
 
 	var out bytes.Buffer
 	if err := runCLIContext(t.Context(), []string{"plugins", "help"}, strings.NewReader(""), &out); err != nil {
@@ -1310,8 +1319,8 @@ func TestPluginCLIModesShadowingAndStdioDataCWD(t *testing.T) {
 	if probe.CWD != probe.PluginData {
 		t.Fatalf("expected cwd == PLUGIN_DATA (%q), got %q", probe.PluginData, probe.CWD)
 	}
-	if probe.PathEnv != "/custom/bin" {
-		t.Fatalf("expected configured PATH overlay /custom/bin, got %q", probe.PathEnv)
+	if probe.PathEnv != runtimeDir {
+		t.Fatalf("configured PATH = %q, want %q", probe.PathEnv, runtimeDir)
 	}
 
 	cfgA := mcpServerConfig{URL: "https://mcp.example.com/mcp", transport: "streamable-http", headers: map[string]string{"X-Tenant": "a"}, fromPlugin: true}

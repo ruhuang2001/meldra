@@ -101,6 +101,10 @@ project-specific in the workspace copies.
 Oversized files are rejected rather than truncated, and entries that do not fit
 the catalog are skipped with a warning.
 
+**Unreleased:** If a skill directory would exceed the shared 256-entry limit,
+Meldra keeps the skills from earlier directories and skips that directory and
+all later sources. A directory that fits the remaining budget is scanned in full.
+
 The catalog is a snapshot for the life of the process: restart or resume after
 adding, renaming, or redesigning a skill. Editing a body takes effect on the next
 read, so a correction does not need a restart.
