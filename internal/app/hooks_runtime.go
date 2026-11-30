@@ -79,20 +79,24 @@ func (a *Agent) endSessionHooks(reason string) {
 	}
 	payload := a.hookBasePayload(hookEventSessionEnd)
 	payload.Reason = cmp.Or(reason, "other")
-	a.hooks.dispatch(context.Background(), payload, hookDispatchOptions{matchTarget: payload.Reason})
+	a.hooks.dispatch(context.Background(), payload, a.hookDispatchOpts(payload.Reason))
 }
 
 func (a *Agent) runUserPromptHook(ctx context.Context, prompt string) (hookOutcome, error) {
+	return a.checkSubmittedPrompt(ctx, prompt, "")
+}
+
+func (a *Agent) checkSubmittedPrompt(ctx context.Context, prompt, reservedRunID string) (hookOutcome, error) {
 	if a.hooks == nil || !a.hooks.has(hookEventUserPromptSubmit) {
 		return hookOutcome{}, nil
 	}
 	payload := a.hookBasePayload(hookEventUserPromptSubmit)
 	payload.Prompt = prompt
-	payload.TurnID = payload.Meldra.RunID
+	payload.TurnID = cmp.Or(reservedRunID, payload.Meldra.RunID)
 	outcome := a.hooks.dispatch(ctx, payload, a.hookDispatchOpts(""))
 	if outcome.blocked {
 		if a.execution != nil {
-			if err := a.execution.event(ctx, "hook.prompt_blocked", "failed", map[string]string{"reason": truncateSessionMessage(outcome.reason)}); err != nil {
+			if err := a.execution.event(ctx, "hook.prompt_blocked", "failed", map[string]string{"reason": truncateSessionMessage(outcome.reason), "turn_id": payload.TurnID}); err != nil {
 				return outcome, err
 			}
 		}

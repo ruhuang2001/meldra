@@ -142,7 +142,11 @@ func runMCPServe(ctx context.Context, args []string, input io.Reader, output io.
 		if err != nil {
 			return tool.Result{}, err
 		}
-		return call.invoke(ctx, registry, nil)
+		result, err := call.invoke(ctx, registry, nil)
+		if err == nil && result.Status != tool.Succeeded {
+			err = fmt.Errorf("%s: %s", result.Status, result.Output)
+		}
+		return result, err
 	}
 	server := mcp.NewServer(&mcp.Implementation{Name: "meldra", Version: version}, &mcp.ServerOptions{Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
 	for _, definition := range definitions {

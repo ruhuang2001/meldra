@@ -87,7 +87,7 @@ meldra hooks --json
 | --- | --- | --- | --- |
 | `type` | yes | — | Must be `"command"`. Other types (`http`, `mcp_tool`, `prompt`, `agent`) are rejected explicitly. |
 | `command` | yes | — | Command string executed via the platform shell (`sh -c` on macOS/Linux, `cmd /C` on Windows), or executable path when `args` is set. |
-| `args` | no | `[]` | Optional argument list; when non-empty, executes `command` directly without a shell. |
+| `args` | no | `[]` | With arguments, Meldra looks up a bare executable name on the hook's `PATH`. Use an explicit path such as `./bin/check` for a workspace executable. |
 | `timeout` | no | `30` (`3` for `SessionEnd`, `RunEnd`) | Timeout in seconds (`1..600`, or `1..30` for `SessionEnd` and `RunEnd`). |
 | `onError` | no | `"ignore"` | `"ignore"` warns and continues; `"block"` fails closed on spawn error, timeout, or non-zero exit (supported only on blocking events). |
 | `statusMessage` | no | `""` | Short status text displayed while the hook runs. |
@@ -127,27 +127,40 @@ fields).
   and `RunEnd` (`meldra.surface: "mcp"`) without synthetic chat events. Hook
   stdout and stderr are captured in bounded buffers and never written to
   `stream-json` or MCP protocol stdout.
+  A successful `/fork` sends `SessionEnd` for the parent before
+  `SessionStart` for the child. Failures in a `SessionEnd` command produce a notice.
 - **Hooks never grant permissions.** A passing hook cannot bypass Plan mode or
   exact-operation approval. Any denial from any matching handler wins.
   `PermissionRequest` runs when asking for human approval, not when redeeming
   a matching `--approve-detail-hash` or answering an MCP approval request.
+  If a submit hook blocks an approval resume, the same hash can be retried
+  after the hook passes. Disconnecting an MCP client closes its pending reviews.
 - **Prompt checks see the full submitted text.** A prompt that `UserPromptSubmit`
   rejects is not used as the task goal, replayed on resume, or included in
   compacted conversation history. The same check runs once per live correction
   (`/steer` or text entered while the TUI is busy). Rejecting a correction
   leaves the original task in progress. Context from accepted prompt hooks
   shares a 16,384-byte budget for that turn, including separators.
+  A rejected prompt followed by end-of-input makes text mode exit with an
+  error. An interactive user can enter a corrected prompt in the same session.
+  On resume, the submit hook receives a reserved `turn_id`. Acceptance creates
+  a run with that ID. During this check, `meldra.run_id` is absent.
 - **No silent bypass of unsupported output.** Returning `updatedInput`,
   `updatedToolOutput`, `permissionDecision: "allow"`, `decision: "approve"`, or
   `hookSpecificOutput.decision.behavior: "allow"` is rejected explicitly (failing
   closed on pre-checks).
+  The runner clips long plain-text context at a UTF-8 character boundary.
+  Structured output must fit in the 65,536-byte stdout buffer.
 - **Accurate execution evidence.** `PreToolUse` denial prevents tool dispatch
   and records `declined` with no start timestamp. `PostToolUseFailure` runs only
   for a dispatched operation's known failure — never for denials, cancellations,
   or `unknown` outcomes. Reused ledger replays do not re-trigger tool hooks.
+  A denied MCP resource read returns a protocol error.
 - **Bounded `Stop` and committed `RunEnd`.** A `Stop` validator can request at
   most one continuation per turn and can never override explicit user
-  cancellation. `RunEnd` fires only after Meldra commits the run disposition and
+  cancellation. If continuation exceeds a custom provider's input budget, the
+  session saves the validator's feedback. Increase `max_custom_turn_input_bytes`
+  and resume the session to apply it. `RunEnd` fires only after Meldra commits the run disposition and
   releases the task lease, so observers can immediately run
   `meldra task show TASK_ID --json` and see the same state.
 

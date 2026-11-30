@@ -16,6 +16,8 @@ import (
 	"time"
 
 	"meldra/internal/provider"
+	taskstore "meldra/internal/store"
+	"meldra/internal/task"
 	"meldra/internal/tool"
 )
 
@@ -142,6 +144,7 @@ func (a *Agent) Run(ctx context.Context) (runErr error) {
 		}
 		a.endSessionHooks(reason)
 	}()
+	var lastPromptError error
 	for {
 		if ctx.Err() != nil {
 			return a.handleInterruption(false)
@@ -185,7 +188,7 @@ func (a *Agent) Run(ctx context.Context) (runErr error) {
 			if ctx.Err() != nil {
 				return a.handleInterruption(false)
 			}
-			break
+			return lastPromptError
 		}
 		if pending == nil && strings.TrimSpace(userInput) == "/continue-queue" {
 			a.emit(UIEvent{Kind: UIEventStatus, Text: "Recovering queued requests"})
@@ -233,8 +236,10 @@ func (a *Agent) Run(ctx context.Context) (runErr error) {
 		if ctx.Err() != nil {
 			return a.handleInterruption(false)
 		}
+		lastPromptError = nil
 		if err := a.RunTurn(ctx, userInput); err != nil {
 			if blocked, ok := errors.AsType[*hookBlockedError](err); ok && onlyError(err, blocked) {
+				lastPromptError = err
 				a.emitNotice("Prompt blocked by hook: " + sanitizeTerminalText(blocked.reason))
 				continue
 			}
@@ -248,8 +253,6 @@ func (a *Agent) Run(ctx context.Context) (runErr error) {
 			return err
 		}
 	}
-
-	return nil
 }
 
 func onlyError(err error, targets ...error) bool {
@@ -348,6 +351,8 @@ func (a *Agent) RunTurn(ctx context.Context, userInput string) (err error) {
 		a.registry = registry
 	}
 	a.toolFailure = nil
+	var resumeTask task.Task
+	var resumeRunID string
 	if a.execution != nil {
 		c.mu.Lock()
 		a.execution.requestControlID = ""
@@ -360,15 +365,32 @@ func (a *Agent) RunTurn(ctx context.Context, userInput string) (err error) {
 		if a.session != nil {
 			a.session.Mode, a.session.Permissions, a.session.PolicyGeneration = a.policy.snapshot()
 		}
-		if err = a.execution.startRun(ctx, ""); err != nil {
+		if a.execution.resume && a.hooks != nil && a.hooks.has(hookEventUserPromptSubmit) {
+			resumeTask, err = a.execution.prepareTask(ctx, "")
+			resumeRunID = taskstore.NewID()
+		} else {
+			err = a.execution.startRun(ctx, "")
+		}
+		if err != nil {
 			return err
 		}
-		defer func() { err = errors.Join(err, a.execution.finish(ctx, err)) }()
+		defer func() {
+			if a.execution.run.ID == "" {
+				err = errors.Join(err, a.execution.close())
+			} else {
+				err = errors.Join(err, a.execution.finish(ctx, err))
+			}
+		}()
 	}
-	a.turnIndex++
-	turnStarted = true
-	if a.turnEvents {
-		a.emit(UIEvent{Kind: UIEventTurnStart, TurnIndex: a.turnIndex})
+	startTurn := func() {
+		a.turnIndex++
+		turnStarted = true
+		if a.turnEvents {
+			a.emit(UIEvent{Kind: UIEventTurnStart, TurnIndex: a.turnIndex})
+		}
+	}
+	if resumeRunID == "" {
+		startTurn()
 	}
 	if err = a.beginControl(ctx, cancelTurn); err != nil {
 		return err
@@ -376,7 +398,7 @@ func (a *Agent) RunTurn(ctx context.Context, userInput string) (err error) {
 	defer a.endControl()
 	ctx = context.WithValue(ctx, controlContextKey{}, a.control)
 	defer func() { a.turnHookContext = "" }()
-	promptHook, hookErr := a.runUserPromptHook(ctx, userInput)
+	promptHook, hookErr := a.checkSubmittedPrompt(ctx, userInput, resumeRunID)
 	if hookErr != nil {
 		if blocked, ok := errors.AsType[*hookBlockedError](hookErr); ok {
 			return errors.Join(blocked, a.settleSelected("control.cancelled"))
@@ -385,6 +407,16 @@ func (a *Agent) RunTurn(ctx context.Context, userInput string) (err error) {
 	}
 	if err := ctx.Err(); err != nil {
 		return err
+	}
+	if resumeRunID != "" {
+		c.mu.Lock()
+		err = a.execution.startPreparedRun(ctx, resumeTask, resumeRunID)
+		c.runID = a.execution.run.ID
+		c.mu.Unlock()
+		if err != nil {
+			return err
+		}
+		startTurn()
 	}
 	a.turnHookContext = promptHook.additionalContext
 	if a.execution != nil {
@@ -654,7 +686,7 @@ func (a *Agent) RunTurn(ctx context.Context, userInput string) (err error) {
 						candidate = append(candidate, provider.UserItems(continuation)...)
 						bounded, contextBytes, compacted, err := provider.BoundInput(candidate, a.customTurnInputLimit())
 						if err != nil {
-							message := fmt.Sprintf("This turn reached the custom-provider context limit of %d bytes while continuing from a Stop hook. Workspace state and session context were saved; send \"continue\" to proceed.", a.customTurnInputLimit())
+							message := fmt.Sprintf("Stop hook validation paused at the %d-byte custom-provider context limit. Increase max_custom_turn_input_bytes before resuming with \"continue\".\n\n%s", a.customTurnInputLimit(), continuation)
 							if err := a.pauseTurn(message); err != nil {
 								return err
 							}

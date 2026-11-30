@@ -146,6 +146,9 @@ func (a *Agent) handleSessionCommand(ctx context.Context, kind, value string) (e
 	if err := a.store.Save(&next); err != nil {
 		return &persistenceError{err}
 	}
+	if kind == "fork" {
+		a.endSessionHooks("completed")
+	}
 	*a.session = next
 	a.previousResponseID = ""
 	a.observedInputTokens, a.observedContextBytes = 0, 0

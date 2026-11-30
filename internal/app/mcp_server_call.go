@@ -112,15 +112,18 @@ func (c *mcpServerCall) resumeReview(ctx context.Context) error {
 
 func (c *mcpServerCall) expire(ctx context.Context) error {
 	c.expires = time.Time{}
-	if err := c.acquire(ctx); err != nil {
+	e := c.exec
+	db, err := taskstore.Open(taskDirectory(e.paths))
+	if err != nil {
 		return err
 	}
-	e := c.exec
-	run, err := e.db.GetRun(ctx, e.run.ID)
-	if err != nil || run.Status.Terminal() {
-		return errors.Join(err, e.close())
+	const reason = "MCP approval expired or invalidated"
+	expired, err := db.ExpireToolReview(ctx, c.call, e.workspace.root, reason)
+	err = errors.Join(err, db.Close())
+	if err == nil && expired {
+		e.emitRunEndHook(runEndSnapshot{taskID: c.call.TaskID, runID: c.call.RunID, taskStatus: task.Failed, runStatus: task.RunFailed, reason: reason})
 	}
-	return e.finish(ctx, errors.New("MCP approval expired or invalidated"))
+	return err
 }
 
 func (c *mcpServerCall) decline(ctx context.Context) (tool.Result, error) {

@@ -472,7 +472,7 @@ func (r *hookRunner) dispatch(ctx context.Context, payload hookPayload, opts hoo
 				continue
 			}
 
-			parsed := interpretHookResult(spec, handler, res.exitCode, res.stdout, res.stderr)
+			parsed := interpretHookResult(spec, handler, res)
 			if parsed.systemMessage != "" {
 				emitNotice(parsed.systemMessage)
 			}
@@ -510,16 +510,17 @@ func (r *hookRunner) dispatch(ctx context.Context, payload hookPayload, opts hoo
 			if spec.canContinue {
 				if parsed.stop {
 					outcome.stop = true
-					outcome.continueTurn = false
 					outcome.reason = parsed.reason
-				} else if parsed.continueTurn && !outcome.stop {
+					return outcome
+				}
+				if parsed.continueTurn {
 					continueReasons = append(continueReasons, parsed.reason)
 				}
 			}
 		}
 	}
 	outcome.additionalContext = contexts
-	if spec.canContinue && !outcome.stop && len(continueReasons) > 0 {
+	if len(continueReasons) > 0 {
 		outcome.continueTurn = true
 		outcome.reason = truncateUTF8(strings.Join(continueReasons, "\n"), maxHookReasonBytes, "...")
 	}
@@ -529,6 +530,7 @@ func (r *hookRunner) dispatch(ctx context.Context, payload hookPayload, opts hoo
 type hookExecResult struct {
 	exitCode        int
 	stdout          []byte
+	stdoutTruncated bool
 	stderr          []byte
 	timedOut        bool
 	parentCancelled bool
@@ -558,10 +560,11 @@ func (r *hookRunner) hookEnvironment(handler compiledHookHandler) []string {
 	env := []string{}
 	seen := map[string]bool{}
 	add := func(key, value string) {
-		if seen[key] {
+		normalized := normalizeEnvKey(key)
+		if seen[normalized] {
 			return
 		}
-		seen[key] = true
+		seen[normalized] = true
 		env = append(env, key+"="+value)
 	}
 	for _, key := range slices.Sorted(maps.Keys(handler.env)) {
@@ -577,6 +580,26 @@ func (r *hookRunner) hookEnvironment(handler compiledHookHandler) []string {
 	return env
 }
 
+func hookCommand(handler compiledHookHandler, cwd string, env []string) (*exec.Cmd, error) {
+	if len(handler.args) == 0 {
+		return hookShellCommand(handler.command), nil
+	}
+	command := handler.command
+	if filepath.Base(command) != command {
+		if !filepath.IsAbs(command) {
+			command = filepath.Join(cwd, command)
+		}
+		return exec.Command(command, handler.args...), nil
+	}
+	path, err := lookupCommandInEnv(command, cwd, env)
+	if err != nil {
+		return nil, &exec.Error{Name: command, Err: err}
+	}
+	cmd := exec.Command(path, handler.args...)
+	cmd.Args[0] = command
+	return cmd, nil
+}
+
 func (r *hookRunner) runHandler(ctx context.Context, detached bool, cwd string, stdinBytes []byte, handler compiledHookHandler) hookExecResult {
 	baseCtx := ctx
 	if detached || baseCtx == nil {
@@ -585,9 +608,13 @@ func (r *hookRunner) runHandler(ctx context.Context, detached bool, cwd string, 
 	runCtx, cancel := context.WithTimeout(baseCtx, handler.timeout)
 	defer cancel()
 
-	cmd := newHookCommand(handler.command, handler.args)
+	env := r.hookEnvironment(handler)
+	cmd, err := hookCommand(handler, cwd, env)
+	if err != nil {
+		return hookExecResult{execErr: err}
+	}
 	cmd.Dir = cwd
-	cmd.Env = r.hookEnvironment(handler)
+	cmd.Env = env
 	cmd.Stdin = bytes.NewReader(stdinBytes)
 	stdout := &boundedBuffer{limit: maxHookOutputBytes}
 	stderr := &boundedBuffer{limit: maxHookOutputBytes}
@@ -614,9 +641,10 @@ func (r *hookRunner) runHandler(ctx context.Context, detached bool, cwd string, 
 		}
 	}
 	return hookExecResult{
-		exitCode: exitCode,
-		stdout:   stdout.buf.Bytes(),
-		stderr:   stderr.buf.Bytes(),
+		exitCode:        exitCode,
+		stdout:          stdout.buf.Bytes(),
+		stdoutTruncated: stdout.truncated,
+		stderr:          stderr.buf.Bytes(),
 	}
 }
 
@@ -632,13 +660,27 @@ type interpretedHook struct {
 	nonZeroErr        error
 }
 
-func interpretHookResult(spec hookEventSpec, handler compiledHookHandler, exitCode int, rawStdout, rawStderr []byte) interpretedHook {
-	stderrText := strings.TrimSpace(string(rawStderr))
-	stdoutTrimmed := bytes.TrimSpace(rawStdout)
+func interpretHookResult(spec hookEventSpec, handler compiledHookHandler, res hookExecResult) interpretedHook {
+	exitCode := res.exitCode
+	stderrText := strings.TrimSpace(string(res.stderr))
+	stdoutTrimmed := bytes.TrimSpace(res.stdout)
 
 	if exitCode != 0 && exitCode != 2 {
 		detail := cmp.Or(stderrText, "non-zero exit status")
 		return interpretedHook{nonZeroErr: errors.New(truncateUTF8(detail, maxHookReasonBytes, "..."))}
+	}
+
+	if res.stdoutTruncated {
+		if !spec.allowsPlainText || len(stdoutTrimmed) == 0 || stdoutTrimmed[0] == '{' {
+			return interpretedHook{unsupportedErr: fmt.Errorf("hook stdout exceeds %d bytes", maxHookOutputBytes)}
+		}
+		start := len(res.stdout) - 1
+		for start > 0 && !utf8.RuneStart(res.stdout[start]) {
+			start--
+		}
+		if !utf8.FullRune(res.stdout[start:]) {
+			stdoutTrimmed = bytes.TrimSpace(res.stdout[:start])
+		}
 	}
 
 	var parsed hookCommandOutput

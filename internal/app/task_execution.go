@@ -81,7 +81,19 @@ func (e *taskExecution) begin(ctx context.Context, goal string) error {
 	return nil
 }
 
-func (e *taskExecution) startRun(ctx context.Context, goal string) (err error) {
+func (e *taskExecution) startRun(ctx context.Context, goal string) error {
+	record, err := e.prepareTask(ctx, goal)
+	if err != nil {
+		return err
+	}
+	if err := e.startPreparedRun(ctx, record, ""); err != nil {
+		return errors.Join(err, e.close())
+	}
+	return nil
+}
+
+func (e *taskExecution) prepareTask(ctx context.Context, goal string) (record task.Task, err error) {
+	e.run = task.Run{}
 	e.err = nil
 	e.requestSequence = 0
 	e.paused = false
@@ -91,7 +103,7 @@ func (e *taskExecution) startRun(ctx context.Context, goal string) (err error) {
 	e.context = ""
 	e.db, err = taskstore.Open(taskDirectory(e.paths))
 	if err != nil {
-		return err
+		return record, err
 	}
 	defer func() {
 		if err != nil {
@@ -100,9 +112,9 @@ func (e *taskExecution) startRun(ctx context.Context, goal string) (err error) {
 	}()
 	e.lease, err = e.db.Acquire(ctx, e.session.ID, e.workspace.root)
 	if err != nil {
-		return err
+		return record, err
 	}
-	record := task.Task{ID: e.session.ID, SessionID: e.session.ID, Goal: truncateSessionMessage(goal), Workspace: e.workspace.root}
+	record = task.Task{ID: e.session.ID, SessionID: e.session.ID, Goal: truncateSessionMessage(goal), Workspace: e.workspace.root}
 	if goal == "" {
 		record.Goal = "Awaiting an admitted request"
 		record.GoalPending = true
@@ -111,15 +123,15 @@ func (e *taskExecution) startRun(ctx context.Context, goal string) (err error) {
 	if lookupErr == nil {
 		record = existing
 	} else if !errors.Is(lookupErr, task.ErrNotFound) {
-		return lookupErr
+		return record, lookupErr
 	}
 	if errors.Is(lookupErr, task.ErrNotFound) && e.resume {
 		data, readErr := readSessionFile(filepath.Join(e.paths.Home, sessionsDirName, e.session.ID+".json"))
 		if readErr != nil {
-			return readErr
+			return record, readErr
 		}
 		if digest(data) != hex.EncodeToString(e.session.savedRevision[:]) {
-			return fmt.Errorf("legacy session changed after loading; reload it before importing")
+			return record, fmt.Errorf("legacy session changed after loading; reload it before importing")
 		}
 		record.LegacyHistoryMissing = true
 		for _, message := range e.session.Messages {
@@ -134,8 +146,12 @@ func (e *taskExecution) startRun(ctx context.Context, goal string) (err error) {
 		record, err = e.db.EnsureTask(ctx, record)
 	}
 	if err != nil {
-		return err
+		return record, err
 	}
+	return record, nil
+}
+
+func (e *taskExecution) startPreparedRun(ctx context.Context, record task.Task, id string) (err error) {
 	if e.resume {
 		if err = e.loadApproval(ctx); err != nil {
 			return err
@@ -167,10 +183,11 @@ func (e *taskExecution) startRun(ctx context.Context, goal string) (err error) {
 	e.config.Permissions = string(e.session.Permissions)
 	e.config.PolicyGeneration = e.session.PolicyGeneration
 	e.config.ApprovedPlanDigest = e.session.ApprovedPlanDigest
-	e.run, err = e.db.StartRun(ctx, e.lease, task.Run{TaskID: record.ID, Config: e.config, Executor: fmt.Sprintf("foreground:%d", os.Getpid())})
+	run, err := e.db.StartRun(ctx, e.lease, task.Run{ID: id, TaskID: record.ID, Config: e.config, Executor: fmt.Sprintf("foreground:%d", os.Getpid())})
 	if err != nil {
 		return err
 	}
+	e.run = run
 	e.resume = false
 	e.session.taskSnapshot = true
 	return nil

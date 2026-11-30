@@ -4,9 +4,6 @@ package app
 
 import "os/exec"
 
-func newHookCommand(command string, args []string) *exec.Cmd {
-	if len(args) > 0 {
-		return exec.Command(command, args...)
-	}
+func hookShellCommand(command string) *exec.Cmd {
 	return exec.Command("cmd", "/C", command)
 }

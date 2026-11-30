@@ -415,7 +415,7 @@ func newMCPCommand(config mcpServerConfig, workspace *Workspace) *exec.Cmd {
 		path := config.Command
 		var err error
 		if !filepath.IsAbs(path) {
-			path, err = lookupPluginCommand(path, dir, env)
+			path, err = lookupCommandInEnv(path, dir, env)
 		}
 		return &exec.Cmd{
 			Path: path, Args: append([]string{config.Command}, config.Args...),
@@ -440,7 +440,7 @@ func newMCPCommand(config mcpServerConfig, workspace *Workspace) *exec.Cmd {
 	return command
 }
 
-func lookupPluginCommand(name, cwd string, env []string) (string, error) {
+func lookupCommandInEnv(name, cwd string, env []string) (string, error) {
 	var path string
 	for _, entry := range env {
 		key, value, _ := strings.Cut(entry, "=")

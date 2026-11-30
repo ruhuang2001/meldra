@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """Verify lifecycle command hooks across TUI, line mode, stream-json, and MCP serve, offline."""
+from contextlib import contextmanager
 import argparse
 import importlib.util
 import json
 import os
+import select
 from pathlib import Path
 import subprocess
 import sys
@@ -369,6 +371,228 @@ if payload.get('hook_event_name') == 'PreToolUse' and payload.get('tool_name') =
         case.complete()
 
 
+def groups(*handlers, matcher=None):
+    group = {"hooks": list(handlers)}
+    if matcher:
+        group["matcher"] = matcher
+    return [group]
+
+
+def python_hook(code):
+    return {"type": "command", "command": sys.executable, "args": ["-c", code]}
+
+
+def configure(case, events):
+    write_hooks(case.state, {"hooks": events})
+
+
+def logger(path):
+    return python_hook("import sys; from pathlib import Path; "
+              f"f = Path({str(path)!r}).open('a'); f.write(sys.stdin.read() + '\\n'); f.close()")
+
+
+@contextmanager
+def mcp_client(case):
+    proc = subprocess.Popen([str(case.binary), "mcp", "serve", "--workspace", str(case.workspace)],
+                            cwd=case.workspace, env=case.env, stdin=subprocess.PIPE,
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    case.processes.append(proc)
+    messages = []
+    try:
+        def rpc(method, params):
+            params = dict(params, _meta={
+                "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                "io.modelcontextprotocol/clientInfo": {"name": "hook-fixture", "version": "1"},
+                "io.modelcontextprotocol/clientCapabilities": {"elicitation": {"form": {}}},
+            })
+            request = {"jsonrpc": "2.0", "id": len(messages) + 1, "method": method, "params": params}
+            proc.stdin.write(json.dumps(request) + "\n")
+            proc.stdin.flush()
+            assert select.select([proc.stdout], [], [], 15)[0], method
+            response = json.loads(proc.stdout.readline())
+            messages.append({"method": method, "response": response})
+            return response
+        yield rpc
+    finally:
+        proc.stdin.close()
+        proc.wait(timeout=15)
+        (case.directory / "mcp.stderr").write_text(proc.stderr.read())
+        cap.dump(case.directory / "rpc.json", messages)
+
+
+def shutdown_while_busy(binary, output):
+    with cap.Case(binary, output, "shutdown-while-busy", [{"hold": True}]) as case:
+        (case.workspace / "a.txt").write_text("before\n")
+        with mcp_client(case) as rpc:
+            response = rpc("tools/call", {"name": "edit_file", "arguments": {
+                "path": "a.txt", "old_str": "before", "new_str": "after"}})
+            assert response["result"]["resultType"] == "input_required", response
+            task = json.loads(case.run(["tasks", "--json"]).stdout)[0]["id"]
+            holder = subprocess.Popen([str(binary), "--workspace", str(case.workspace),
+                                       "--prompt", "Observe workspace", "--output-format=stream-json"],
+                                      stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                      stderr=subprocess.PIPE, env=case.env, cwd=case.workspace)
+            case.processes.append(holder)
+            case.wait_requests(1)
+        case.release.set()
+        holder.communicate(timeout=15)
+        assert holder.returncode == 0
+        record = json.loads(case.run(["task", "show", task, "--json"], label="after-exit").stdout)
+        assert record["runs"][0]["status"] == "failed", record
+        call = record["tool_calls"][0]
+        assert call["status"] == "cancelled" and not call.get("started_at"), call
+        assert (case.workspace / "a.txt").read_text() == "before\n"
+        case.complete()
+
+
+def read_resource(binary, output):
+    with cap.Case(binary, output, "read-resource") as case:
+        (case.workspace / "a.txt").write_text("fixture text\n")
+        configure(case, {"PreToolUse": groups(python_hook("import sys; sys.stderr.write('read declined'); sys.exit(2)"), matcher="read_file|list_files")})
+        with mcp_client(case) as rpc:
+            tool = rpc("tools/call", {"name": "read_file", "arguments": {"path": "a.txt", "offset": None, "limit": None}})
+            resource = rpc("resources/read", {"uri": "meldra://workspace/a.txt"})
+            listing = rpc("resources/read", {"uri": "meldra://workspace"})
+        assert tool["result"]["isError"], tool
+        for response in (resource, listing):
+            assert "result" not in response and "read declined" in response["error"]["message"], response
+        case.complete()
+
+
+def fork_events(binary, output):
+    with cap.Case(binary, output, "fork-events", [{}]) as case:
+        log = case.directory / "events.jsonl"
+        configure(case, {event: groups(logger(log)) for event in ("SessionStart", "SessionEnd")})
+        with cap.Interactive(case) as client:
+            client.wait("CAPABILITY_COMPLETE")
+            client.wait("You", after=client.transcript.index(b"CAPABILITY_COMPLETE"))
+            client.send("/fork")
+            client.wait("Forked session")
+            client.finish()
+        events = [(r["hook_event_name"], r["session_id"]) for r in read_jsonl(log)]
+        parent, child = events[0][1], events[-1][1]
+        assert parent != child
+        assert events == [("SessionStart", parent), ("SessionEnd", parent),
+                          ("SessionStart", child), ("SessionEnd", child)], events
+        case.complete()
+
+
+def stop_output(binary, output):
+    with cap.Case(binary, output, "stop-output", [{}]) as case:
+        mark = case.directory / "ran-second-hook"
+        configure(case, {"Stop": groups(python_hook("print('{\"continue\":false}')"),
+                                        python_hook(f"from pathlib import Path; Path({str(mark)!r}).touch()"))})
+        case.chat(flags=["--output-format=stream-json"])
+        assert not mark.exists()
+        case.complete()
+
+
+def utf8_memory(binary, output):
+    with cap.Case(binary, output, "utf8-memory", [{}]) as case:
+        configure(case, {"UserPromptSubmit": groups(python_hook("import sys; sys.stdout.buffer.write(('界'*22000).encode())"))})
+        case.chat(flags=["--output-format=stream-json"])
+        instructions = case.requests[0]["instructions"]
+        assert "界" * 100 in instructions and "\ufffd" not in instructions
+        case.complete()
+
+
+def direct_path(binary, output):
+    with cap.Case(binary, output, "direct-path", [{}]) as case:
+        bindir = case.directory / "bin"
+        bindir.mkdir()
+        cmd = bindir / "fixture-memory-loader"
+        cmd.write_text("#!/bin/sh\necho VENV_MEMORY_CONTEXT\n")
+        cmd.chmod(0o700)
+        configure(case, {"SessionStart": groups({"type": "command", "command": cmd.name,
+                                                  "args": ["load"], "env": {"PATH": str(bindir)}})})
+        case.chat(flags=["--output-format=stream-json"])
+        assert "VENV_MEMORY_CONTEXT" in case.requests[0]["instructions"]
+        case.complete()
+
+
+def stop_budget(binary, output):
+    reason = "VALIDATE_THE_TABLE_COUNTS" + "x" * 3600
+    with cap.Case(binary, output, "stop-budget", [{"text": "prepared"}, {"text": "resumed"}]) as case:
+        configure(case, {"Stop": groups(python_hook(f"import json; print(json.dumps(dict(decision='block', reason={reason!r})))"))})
+        case.env["MELDRA_MAX_CUSTOM_TURN_INPUT_BYTES"] = "2500"
+        first = case.chat("Check the table", flags=["--output-format=stream-json"])
+        first_events = [json.loads(s) for s in first.stdout.splitlines()]
+        assert "Increase max_custom_turn_input_bytes" in first.stdout, first.stdout
+        sid = next(e["task_id"] for e in first_events if e.get("task_id"))
+        configure(case, {})
+        case.env["MELDRA_MAX_CUSTOM_TURN_INPUT_BYTES"] = "16384"
+        case.run(["--resume", sid, "--prompt", "continue", "--output-format=stream-json"], label="resume")
+        assert json.dumps(case.requests[-1]["input"]).count(reason) == 1
+        case.complete()
+
+
+def denied_resume(binary, output):
+    arguments = {"path": "sample", "old_str": "old", "new_str": "new"}
+    with cap.Case(binary, output, "denied-resume", [{"calls": [("edit_file", arguments)]}, {}]) as case:
+        (case.workspace / "sample").write_text("old\n")
+        service_down = case.directory / "lookup-unavailable"
+        prompts = case.directory / "prompts.jsonl"
+        configure(case, {"UserPromptSubmit": groups(logger(prompts), dict(python_hook(
+            f"from pathlib import Path; import sys; sys.exit(1 if Path({str(service_down)!r}).exists() else 0)"),
+            onError="block"))})
+        pending = case.chat("Update the sample", flags=["--output-format=stream-json"], success=False, label="initial")
+        assert pending.returncode == 3, pending.stdout
+        events = [json.loads(line) for line in pending.stdout.splitlines()]
+        approval = next(event for event in events if event["kind"] == "approval_required")
+        sid = approval["task_id"]
+        args = ["task", "resume", sid, "--approve-detail-hash", approval["data"]["detail_hash"]]
+        service_down.touch()
+        rejected = case.run(args, success=False, label="declined")
+        assert "blocked by UserPromptSubmit" in rejected.stdout
+        record = json.loads(case.run(["task", "show", sid, "--json"], label="after-denial").stdout)
+        pending_reviews = [review for review in record["approvals"] if review["decision"] == "pending"]
+        assert len(pending_reviews) == 1 and pending_reviews[0]["run_id"] == approval["run_id"], record
+        assert (case.workspace / "sample").read_text() == "old\n"
+        assert any(run["id"] == approval["run_id"] and run["status"] == "waiting_approval" for run in record["runs"])
+        service_down.unlink()
+        case.run(args, label="retry")
+        record = json.loads(case.run(["task", "show", sid, "--json"], label="after-retry").stdout)
+        attempts = read_jsonl(prompts)
+        assert len(attempts) == 3 and len({attempt["turn_id"] for attempt in attempts}) == 3, attempts
+        assert any(run["id"] == attempts[-1]["turn_id"] and run["status"] == "succeeded" for run in record["runs"])
+        edits = [call for call in record["tool_calls"] if call["run_id"] == attempts[-1]["turn_id"] and call["name"] == "edit_file"]
+        assert len(edits) == 1 and edits[0]["status"] == "succeeded" and edits[0]["arguments"] == arguments, edits
+        assert (case.workspace / "sample").read_text() == "new\n"
+        case.complete()
+
+
+def end_diagnostics(binary, output):
+    with cap.Case(binary, output, "end-diagnostics", [{}]) as case:
+        mark = case.directory / "session-end-ran"
+        configure(case, {"SessionEnd": groups(python_hook("import sys; from pathlib import Path; "
+                                                  f"Path({str(mark)!r}).touch(); sys.stderr.write('flush failed'); sys.exit(1)"))})
+        result = case.chat(flags=["--output-format=stream-json"])
+        events = [json.loads(line) for line in result.stdout.splitlines()]
+        assert mark.exists() and events[-1]["kind"] == "session_end"
+        assert events[-1]["data"]["status"] == "succeeded"
+        assert any("flush failed" in json.dumps(event) for event in events[:-1])
+        case.complete()
+
+
+def rejected_text_batch(binary, output):
+    with cap.Case(binary, output, "rejected-text-batch", [{}]) as case:
+        log = case.directory / "events.jsonl"
+        deny = python_hook("import json, sys; p = json.load(sys.stdin)['prompt']; "
+                 "sys.stderr.write('declined prompt'); sys.exit(0 if p == 'accepted' else 2)")
+        configure(case, {"UserPromptSubmit": groups(deny), "SessionEnd": groups(logger(log))})
+        text = case.chat("check me", label="text", success=False)
+        assert "declined prompt" in (text.stdout + text.stderr)
+        assert not case.requests
+        with cap.Interactive(case) as client:
+            client.wait("declined prompt")
+            client.send("accepted")
+            client.wait("CAPABILITY_COMPLETE")
+            client.finish()
+        assert [row["reason"] for row in read_jsonl(log)] == ["error", "completed"]
+        assert len(case.requests) == 1 and "accepted" in json.dumps(case.requests[0]["input"])
+        case.complete()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--binary', type=Path, required=True)
@@ -381,6 +605,16 @@ def main():
         ('pretool-permission-and-boundaries', pretool_permission_and_boundaries),
         ('runend-observer-and-dispositions', runend_observer_and_dispositions),
         ('stop-validator-and-mcp-serve', stop_validator_and_mcp_serve),
+        ('rejected-text-batch', rejected_text_batch),
+        ('end-diagnostics', end_diagnostics),
+        ('denied-resume', denied_resume),
+        ('stop-budget', stop_budget),
+        ('direct-path', direct_path),
+        ('utf8-memory', utf8_memory),
+        ('stop-output', stop_output),
+        ('fork-events', fork_events),
+        ('read-resource', read_resource),
+        ('shutdown-while-busy', shutdown_while_busy),
     ]
     for name, scenario in scenarios:
         result = {'name': name, 'passed': False}
