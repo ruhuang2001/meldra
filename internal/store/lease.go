@@ -23,6 +23,10 @@ type Lease struct {
 }
 
 func (s *Store) Acquire(ctx context.Context, taskID, workspace string) (*Lease, error) {
+	return s.acquire(ctx, taskID, workspace, true)
+}
+
+func (s *Store) acquire(ctx context.Context, taskID, workspace string, lockWorkspace bool) (*Lease, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -48,12 +52,16 @@ func (s *Store) Acquire(ctx context.Context, taskID, workspace string) (*Lease, 
 		return nil, err
 	}
 	l := &Lease{store: s, taskID: taskID, workspace: canonical, workspaceIdentity: workspaceIdentity}
+	keys := []string{"task:" + s.dirIdentity + ":" + taskID}
+	if lockWorkspace {
+		keys = append(keys, "workspace:"+workspaceIdentity)
+	}
 	for _, dir := range dirs {
 		if err := secureDir(dir); err != nil {
 			_ = l.Close()
 			return nil, err
 		}
-		for _, key := range []string{"task:" + s.dirIdentity + ":" + taskID, "workspace:" + workspaceIdentity} {
+		for _, key := range keys {
 			path := filepath.Join(dir, Hash([]byte(key))+".lock")
 			f, err := lockFile(path)
 			if err != nil {

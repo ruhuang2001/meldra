@@ -78,6 +78,63 @@ func saveTool(ctx context.Context, tx *sql.Tx, c task.ToolCall) error {
 	return err
 }
 
+func (s *Store) SetToolReview(ctx context.Context, l *Lease, call task.ToolCall, waiting bool) error {
+	return s.owned(ctx, l, call.TaskID, func(tx *sql.Tx) error {
+		c, err := getRecord[task.ToolCall](ctx, tx, "SELECT record FROM tool_calls WHERE id=?", call.ID)
+		if err != nil {
+			return err
+		}
+		r, err := activeRun(ctx, tx, c.RunID, call.TaskID)
+		if err != nil {
+			return err
+		}
+		if c.Status != task.ToolPlanned || c.RunID != call.RunID || (r.Status == task.RunRunning) != waiting {
+			return task.ErrTransition
+		}
+		if err := s.setWaiting(ctx, tx, r.ID, waiting); err != nil {
+			return err
+		}
+		kind := "tool.review_resumed"
+		if waiting {
+			kind = "tool.review_requested"
+		}
+		return s.appendEvent(ctx, tx, task.Event{TaskID: c.TaskID, RunID: r.ID, ToolCallID: c.ID, Kind: kind})
+	})
+}
+
+func (s *Store) ExpireToolReview(ctx context.Context, call task.ToolCall, workspace, reason string) (expired bool, err error) {
+	if err := validateText(reason, maxTextBytes); err != nil {
+		return false, err
+	}
+	lease, err := s.acquire(ctx, call.TaskID, workspace, false)
+	if err != nil {
+		return false, err
+	}
+	defer func() { err = errors.Join(err, lease.Close()) }()
+	err = s.owned(ctx, lease, call.TaskID, func(tx *sql.Tx) error {
+		run, err := getRecord[task.Run](ctx, tx, "SELECT record FROM runs WHERE id=?", call.RunID)
+		if err != nil {
+			return err
+		}
+		if run.TaskID != call.TaskID {
+			return task.ErrLease
+		}
+		if run.Status.Terminal() {
+			return nil
+		}
+		planned, err := getRecord[task.ToolCall](ctx, tx, "SELECT record FROM tool_calls WHERE id=?", call.ID)
+		if err != nil {
+			return err
+		}
+		if run.Status != task.RunWaitingApproval || planned.RunID != run.ID || planned.Status != task.ToolPlanned {
+			return task.ErrTransition
+		}
+		expired = true
+		return s.finishRun(ctx, tx, run, task.RunFailed, reason)
+	})
+	return expired && err == nil, err
+}
+
 func (s *Store) StartTool(ctx context.Context, l *Lease, id string) error {
 	if l == nil {
 		return task.ErrLease

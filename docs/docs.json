@@ -241,6 +241,7 @@
           "integrations/mcp",
           "integrations/skills",
           "integrations/plugins",
+          "integrations/hooks",
           "integrations/web-tools"
         ]
       },
