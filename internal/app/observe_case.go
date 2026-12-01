@@ -194,8 +194,10 @@ func compareCase(ctx context.Context, paths ConfigPaths, db *taskstore.Store, ca
 		Candidate   requestSummary `json:"candidate"`
 		Delta       *delta         `json:"candidate_minus_baseline,omitempty"`
 	}{Case: caseID, Baseline: base.requestSummary, Candidate: candidate.requestSummary}
-	result.Baseline.ToolSuccessRates = result.Baseline.ToolSuccessRates.redacted()
-	result.Candidate.ToolSuccessRates = result.Candidate.ToolSuccessRates.redacted()
+	for _, summary := range []*requestSummary{&result.Baseline, &result.Candidate} {
+		summary.ToolSuccessRates = summary.ToolSuccessRates.redacted()
+		summary.LargestOutputTool = exportToolName(summary.LargestOutputTool)
+	}
 	switch {
 	case !base.Status.Terminal() || !candidate.Status.Terminal() || base.OutcomeCase != caseID || candidate.OutcomeCase != caseID || base.Outcome == "unverified" || candidate.Outcome == "unverified":
 		result.Correctness = "unverified"

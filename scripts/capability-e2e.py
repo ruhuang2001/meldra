@@ -116,6 +116,8 @@ class Case:
                                    'content': [{'type': 'output_text', 'text': step.get('text', 'CAPABILITY_COMPLETE'), 'annotations': []}]}]
                     response = {'id': f'resp_{index}', 'object': 'response', 'status': 'completed', 'output': output,
                                 'usage': {'input_tokens': 1, 'output_tokens': 1, 'total_tokens': 2}}
+                    if step.get('unknown_output'):
+                        output.insert(0, {'type': 'fixture_unknown_call', 'id': 'unknown_1', 'status': 'completed'})
                     if step.get('reasoning'):
                         response['output'].insert(0, {'type': 'reasoning', 'id': f'reason_{index}',
                                                      'summary': [{'type': 'summary_text', 'text': 'PRIVATE_REASONING_CANARY'}]})
@@ -1066,6 +1068,27 @@ def request_review_no_overwrite(binary, output):
             case.complete()
 
 
+def turn_recovery(binary, output):
+    def first(case, _):
+        assert case.release.wait(12)
+        return {'unknown_output': True, 'calls': [('list_files', {'path': None})]}
+
+    with Case(binary, output, 'turn-recovery', [first, {'text': 'FOLLOWUP_ANSWER'}]) as case:
+        with Interactive(case, terminal=True) as ui:
+            ui.wait('Working'); case.release.set()
+            ui.wait('You can send another message'); ui.wait('Ready')
+            ui.send('What happened in the previous turn?'); ui.wait('FOLLOWUP_ANSWER')
+            deadline = time.monotonic() + 10
+            while case.audit()[0]['runs'][-1]['status'] != 'succeeded':
+                assert time.monotonic() < deadline, 'follow-up did not finish'
+                ui.read(0.1)
+            ui.finish()
+        record, = case.audit()
+        assert [r['status'] for r in record['runs']] == ['failed', 'succeeded'], record['runs']
+        assert len(record['tool_calls']) == 1 and 'Initial controlled request' in text(case.requests[1]['input'])
+        case.complete()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--binary', type=Path, required=True)
@@ -1089,6 +1112,7 @@ def main():
     if args.stream_json:
         scenarios['stream-json'] = stream_json
     if args.controls:
+        scenarios['turn-recovery'] = turn_recovery
         scenarios['terminal-exit'] = terminal_exit
         for label, scenario in [('stop', control_stop), ('steer', control_steer), ('modes', control_modes), ('queue', control_queue)]:
             for terminal in (False, True):

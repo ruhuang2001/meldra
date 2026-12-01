@@ -43,26 +43,32 @@ func (a *Agent) requestBudgets() *task.Budgets {
 
 func (a *Agent) inferRecorded(ctx context.Context, purpose string, request provider.Request, observer provider.Observer) (provider.Result, error) {
 	options := provider.Options{CustomProvider: a.customProvider, IdleTimeout: a.streamIdleTimeout, MaxResponseBytes: a.maxProviderResponseBytes}
+	infer := func() (provider.Result, error) {
+		result, err := a.backend.Infer(ctx, request, options, observer)
+		if err != nil && ctx.Err() == nil {
+			return result, modelFailure{err}
+		}
+		return result, err
+	}
 	e := a.execution
 	if e == nil || e.db == nil || e.requestSequence == 0 {
-		return a.backend.Infer(ctx, request, options, observer)
+		return infer()
 	}
 	m := modelMeasurement{Purpose: purpose}
 	if err := e.event(ctx, "model.requested", "", m); err != nil {
 		return provider.Result{}, err
 	}
 	started := time.Now()
-	result, err := a.backend.Infer(ctx, request, options, observer)
+	result, err := infer()
 	m.DurationMS = new(time.Since(started).Milliseconds())
 	kind, status := "model.completed", ""
-	if err != nil || result.Response == nil {
+	if err != nil || result.Response == nil || result.Response.Status != "completed" {
 		kind, status = "model.failed", "failed"
 		if ctx.Err() != nil {
 			status = "cancelled"
 		}
 	} else {
 		r := result.Response
-		m.ResponseID, m.InputTokens, m.OutputTokens = truncateUTF8(r.ID, 1024, "…"), r.InputTokens, r.OutputTokens
 		m.Proposed = new(countToolCalls(r.Output))
 		if purpose == "turn" && r.Status == "completed" && *m.Proposed > 0 {
 			text := cmp.Or(r.OutputText(), result.StreamedText)
@@ -78,6 +84,9 @@ func (a *Agent) inferRecorded(ctx context.Context, purpose string, request provi
 				}
 			}
 		}
+	}
+	if r := result.Response; r != nil {
+		m.ResponseID, m.InputTokens, m.OutputTokens = truncateUTF8(r.ID, 1024, "…"), r.InputTokens, r.OutputTokens
 	}
 	save, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()

@@ -89,6 +89,7 @@ type Agent struct {
 	events                   UIEventSink
 	completeMessages         bool
 	turnEvents               bool
+	interactiveRecovery      bool
 	turnIndex                int64
 	model                    string
 	customProvider           bool
@@ -250,6 +251,18 @@ func (a *Agent) Run(ctx context.Context) (runErr error) {
 			if ctx.Err() != nil && onlyError(err, ctx.Err()) {
 				return nil
 			}
+			if a.interactiveRecovery && ctx.Err() == nil && recoverableModelFailure(err) {
+				a.previousResponseID = ""
+				if a.session != nil {
+					a.session.PreviousResponseID = ""
+					a.session.resumed = true
+				}
+				if a.execution != nil {
+					a.execution.resume = true
+				}
+				a.emit(UIEvent{Kind: UIEventError, Text: "Turn failed: " + err.Error() + "\nYou can send another message. Completed actions were not rolled back."})
+				continue
+			}
 			return err
 		}
 	}
@@ -281,6 +294,25 @@ func onlyError(err error, targets ...error) bool {
 }
 
 var ErrAgentBusy = errors.New("agent already has an active turn")
+
+type modelFailure struct{ error }
+
+func (e modelFailure) Unwrap() error { return e.error }
+
+func recoverableModelFailure(err error) bool {
+	switch e := err.(type) {
+	case modelFailure:
+		return true
+	case interface{ Unwrap() []error }:
+		for _, cause := range e.Unwrap() {
+			if !recoverableModelFailure(cause) {
+				return false
+			}
+		}
+		return len(e.Unwrap()) > 0
+	}
+	return false
+}
 
 func (a *Agent) RunTurn(ctx context.Context, userInput string) (err error) {
 	if !a.turnMu.TryLock() {
@@ -589,7 +621,7 @@ func (a *Agent) RunTurn(ctx context.Context, userInput string) (err error) {
 			if _, saveErr := a.persistPartialStream(result.StreamedText); saveErr != nil {
 				return saveErr
 			}
-			return err
+			return modelFailure{err}
 		}
 		assistantText := response.OutputText()
 		if assistantText == "" {
@@ -713,7 +745,7 @@ func (a *Agent) RunTurn(ctx context.Context, userInput string) (err error) {
 		if a.customProvider {
 			followUp, err := provider.FollowUp(response.Output, toolResults)
 			if err != nil {
-				return err
+				return modelFailure{err}
 			}
 			candidate := append(customBaseURLInput, followUp...)
 			bounded, contextBytes, compacted, err := provider.BoundInput(candidate, a.customTurnInputLimit())
