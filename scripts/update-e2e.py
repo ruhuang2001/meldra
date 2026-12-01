@@ -231,7 +231,7 @@ class Harness:
         for version in (OLD, NEW, DEV):
             binary = self.output / ('meldra-' + version)
             args = ['go', 'build', '-trimpath', '-overlay', str(overlay_json), '-ldflags',
-                    '-X main.version=' + version, '-o', str(binary), '.']
+                    '-s -w -X main.version=' + version, '-o', str(binary), '.']
             result = subprocess.run(args, cwd=ROOT, env={**os.environ, 'CGO_ENABLED': '0'},
                                     text=True, capture_output=True, timeout=240)
             write(self.output / (version + '.build.stdout.txt'), result.stdout)

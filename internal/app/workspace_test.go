@@ -240,6 +240,27 @@ func TestWorkspaceSearchSpendsTheResultLimitAcrossFiles(t *testing.T) {
 	if !strings.Contains(found, "[truncated search: 100 results") {
 		t.Fatalf("no truncation note at the limit: %s", found)
 	}
+	exact, err := callTool(t, w, "search_files", map[string]any{"query": "match", "max_results": 120})
+	if err != nil || strings.Count(exact, "match ") != 120 || strings.Contains(exact, "truncated") {
+		t.Fatalf("exactly 120 matches should be complete: %v, %s", err, exact)
+	}
+}
+
+func TestWorkspaceSearchKeepsOutputLimitNotice(t *testing.T) {
+	root := t.TempDir()
+	row := "match " + strings.Repeat("x", (16<<10)-6) + "\n"
+	if err := os.WriteFile(filepath.Join(root, "long.txt"), []byte(strings.Repeat(row, 24)), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	w, _ := testWorkspace(t, root, "", true)
+	out, err := callTool(t, w, "search_files", map[string]any{"query": "match", "max_results": 100})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hits, note, found := strings.Cut(out, "[truncated search: ")
+	if !found || len(out) > maxToolOutput || !strings.HasSuffix(hits, row) || !strings.HasPrefix(note, fmt.Sprintf("%d results", strings.Count(hits, row))) || !strings.Contains(note, "output limit") {
+		t.Fatalf("incomplete search diagnostic: %d bytes; tail %q", len(out), out[max(0, len(out)-180):])
+	}
 }
 
 func TestWorkspaceSearchAnchorsAgainstCRLFLineEndings(t *testing.T) {

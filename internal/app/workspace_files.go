@@ -484,9 +484,6 @@ func (w *Workspace) searchFiles(raw json.RawMessage) (string, error) {
 		}
 		return nil
 	}, nil)
-	if scanCtx.Err() != nil && w.ctx.Err() == nil {
-		stopReason = fmt.Sprintf("time limit (%s)", maxSearchTime)
-	}
 	if errors.Is(err, errWalkBounded) {
 		limits = append(limits, fmt.Sprintf("workspace walk limit (%d entries)", maxSearchEntries))
 	} else if err != nil && !errors.Is(err, errStop) {
@@ -549,14 +546,16 @@ func (w *Workspace) searchFile(ctx context.Context, file io.Reader, rel string, 
 			*longLines++
 		}
 		if !overflow && (len(chunk) > 0 || len(line) > 0) && matchLine(line, query, pattern) {
-			writeHit(out, rel, lineStart, line)
-			*hits++
 			if *hits >= limit {
 				return fmt.Sprintf("result limit (max_results=%d)", limit), nil
 			}
-			if out.Len() >= maxToolOutput-1<<10 {
+			hit := formatSearchHit(rel, lineStart, line)
+			const hitBudget = maxToolOutput - (1 << 10)
+			if out.Len()+len(hit) > hitBudget {
 				return fmt.Sprintf("output limit (%d KiB)", maxToolOutput>>10), nil
 			}
+			out.WriteString(hit)
+			*hits++
 		}
 		lineStart++
 		line = line[:0]
@@ -574,9 +573,9 @@ func matchLine(line, query []byte, pattern *regexp.Regexp) bool {
 	return bytes.Contains(line, query)
 }
 
-func writeHit(out *strings.Builder, rel string, lineNumber int, line []byte) {
+func formatSearchHit(rel string, lineNumber int, line []byte) string {
 	if len(line) > 16<<10 {
 		line = []byte(truncateUTF8Text(string(line), 16<<10, true))
 	}
-	fmt.Fprintf(out, "%s:%d:%s\n", rel, lineNumber, line)
+	return fmt.Sprintf("%s:%d:%s\n", rel, lineNumber, line)
 }

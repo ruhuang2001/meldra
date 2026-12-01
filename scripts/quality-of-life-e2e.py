@@ -19,7 +19,8 @@ def search(binary, output):
         assert 'item.txt:1:acb' in results[1] and 'item.txt:2:a.b' in results[1], results
         assert 'error' in results[2].lower(), results
         assert 'item.txt:3:你好42' in results[3], results
-        assert '[truncated' in results[4] and len(results[4]) < 70000, results
+        assert results[4].startswith('long.txt:1:') and results[4].rstrip().endswith('[output truncated]'), results
+        assert '[truncated search:' not in results[4] and len(results[4]) < 70000, results
         assert 'item.txt' not in results[5], results
         return {}
     inputs = [{'query': 'a.b', 'path': 'item.txt'},

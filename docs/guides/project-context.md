@@ -37,6 +37,11 @@ so use a narrower range for a large file.
 Missing files, invalid ranges, protected paths, symlinks, hard links, special
 files, and unsupported binary references are rejected before the model sees them.
 
+**Unreleased:** `search_files` reports a `max_results` cutoff only when it finds
+another match it cannot return. Exactly `max_results` matches can be a complete
+result. If the output budget prevents another hit from fitting, the final note
+names the output limit and counts only the hits actually returned.
+
 ### Attach an image
 
 Use the same syntax with a PNG or JPEG:
