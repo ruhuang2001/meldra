@@ -365,11 +365,12 @@ func (a *Agent) RunTurn(ctx context.Context, userInput string) (err error) {
 		if a.session != nil {
 			a.session.Mode, a.session.Permissions, a.session.PolicyGeneration = a.policy.snapshot()
 		}
+		a.execution.config.Budgets = a.requestBudgets()
 		if a.execution.resume && a.hooks != nil && a.hooks.has(hookEventUserPromptSubmit) {
 			resumeTask, err = a.execution.prepareTask(ctx, "")
 			resumeRunID = taskstore.NewID()
 		} else {
-			err = a.execution.startRun(ctx, "")
+			err = a.execution.begin(ctx, userInput)
 		}
 		if err != nil {
 			return err
@@ -548,11 +549,6 @@ func (a *Agent) RunTurn(ctx context.Context, userInput string) (err error) {
 		if _, err := refreshSteering(); err != nil {
 			return err
 		}
-		if a.execution != nil {
-			if err := a.execution.event(ctx, "model.requested", "", nil); err != nil {
-				return err
-			}
-		}
 		_, _, responseGeneration := a.policy.snapshot()
 		inferCtx, cancelInference := a.inferenceContext(ctx)
 		result, err := a.runInference(inferCtx, input, previousResponseID)
@@ -565,6 +561,9 @@ func (a *Agent) RunTurn(ctx context.Context, userInput string) (err error) {
 			if saveErr != nil {
 				return saveErr
 			}
+			if a.execution != nil && a.execution.err != nil {
+				return err
+			}
 			if a.hasSteering() && ctx.Err() == nil {
 				continue
 			}
@@ -572,11 +571,6 @@ func (a *Agent) RunTurn(ctx context.Context, userInput string) (err error) {
 				return a.handleInterruption(!partialSaved)
 			}
 			return err
-		}
-		if a.execution != nil && result.Response != nil {
-			if err := a.execution.event(ctx, "model.completed", "", map[string]any{"response_id": result.Response.ID, "input_tokens": result.Response.InputTokens, "output_tokens": result.Response.OutputTokens}); err != nil {
-				return err
-			}
 		}
 		response := result.Response
 		if response != nil {
@@ -880,7 +874,7 @@ func (a *Agent) executeToolCallsContext(ctx context.Context, output []provider.O
 		var err error
 		if policyErr != nil {
 			if a.execution != nil {
-				if recordErr := a.execution.event(ctx, "tool.policy_denied", tool.Declined, map[string]string{"name": call.Name, "parameters_sha256": digest([]byte(call.Arguments)), "reason": policyErr.Error()}); recordErr != nil {
+				if recordErr := a.execution.event(ctx, "tool.policy_denied", tool.Declined, map[string]string{"name": call.Name, "parameters_sha256": digest([]byte(call.Arguments)), "provider_call_sha256": providerCallHash(call.CallID), "reason": policyErr.Error()}); recordErr != nil {
 					a.toolFailure = recordErr
 					return results
 				}

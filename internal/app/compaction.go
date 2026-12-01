@@ -177,8 +177,7 @@ func (a *Agent) compactContext(ctx context.Context, trigger, focus, request stri
 	}
 	a.emit(UIEvent{Kind: UIEventStatus, Text: "Compacting context"})
 	inferCtx, cancel := a.inferenceContext(ctx)
-	result, err := a.backend.Infer(inferCtx, provider.Request{Model: a.modelName(), Instructions: compactionInstructions, Input: provider.UserInput(string(raw)), MaxOutputTokens: 1024},
-		provider.Options{CustomProvider: a.customProvider, IdleTimeout: a.streamIdleTimeout, MaxResponseBytes: a.maxProviderResponseBytes}, provider.Observer{})
+	result, err := a.inferRecorded(inferCtx, "compaction", provider.Request{Model: a.modelName(), Instructions: compactionInstructions, Input: provider.UserInput(string(raw)), MaxOutputTokens: 1024}, provider.Observer{})
 	cancel()
 	if err != nil {
 		return false, err

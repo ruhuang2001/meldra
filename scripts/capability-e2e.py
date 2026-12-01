@@ -825,6 +825,14 @@ def stream_json(binary, output):
         assert len(records[0]['tool_calls']) == 1
         assert records[0]['tool_calls'][0]['status'] == 'cancelled'
         before = len(case.requests)
+        review = json.loads(case.run(['observe', 'show', approval['run_id'], '--json'], label='pending-report').stdout)
+        assert review['proposed_calls'] == 2 and review['tool_dispatches'] == 1 and review['outcome'] == 'unverified'
+        proposals = next(s['model']['proposal_sample'] for s in review['steps'] if s['kind'] == 'model.completed')
+        planned, = [s for s in review['steps'] if s['kind'] == 'tool.planned']
+        assert proposals[0]['provider_call_sha256'] == planned['provider_call_sha256'] != proposals[1]['provider_call_sha256']
+        assert review['approval_wait_ms'] is None and review['tool_excluding_approval_ms'] is None and review['elapsed_ms'] is None
+        assert review['approvals'][0]['decision'] == 'pending' and len(case.requests) == before
+        assert not (case.workspace / 'approved.txt').exists() and not (case.workspace / 'later.txt').exists()
         wrong = case.run(['task', 'resume', task_id, '--approve-detail-hash', '0' * 64], success=False, label='wrong-hash')
         assert wrong.returncode == 1 and len(case.requests) == before
         transcript(wrong, 'failed')
@@ -943,6 +951,121 @@ def stream_json(binary, output):
         case.complete()
 
 
+def request_review(binary, output):
+    prompt = 'Create result.txt containing OK.'
+    missed = ('read_file', {'path': 'PRIVATE_MISSING_NAME'})
+    baseline = [{'calls': [missed]}, {'calls': [missed]}, {'calls': [edit('result.txt', 'OK')]}, {'text': 'PRIVATE_REPLY'}]
+    candidate = [{'calls': [edit('result.txt', 'OK')]}, {'text': 'PRIVATE_REPLY'}]
+    with Case(binary, output, 'request-review', baseline + candidate + [{}]) as case:
+        fixture = hashlib.sha256(b'empty disposable workspace').hexdigest()
+        case.env['MELDRA_EVAL_FIXTURE_SHA256'] = fixture
+
+        def attempt(label):
+            assert not list(case.workspace.iterdir()), 'evaluation must start from the empty fixture'
+            events = case.chat(prompt, flags=['--output-format', 'stream-json', '--auto-approve'], label=label)
+            run = next(e['run_id'] for e in map(json.loads, events.stdout.splitlines()) if e['kind'] == 'turn_start')
+            return json.loads(case.run(['observe', 'show', run, '--json'], label=label + '-report').stdout)
+
+        def mark(report, step, label, evidence, *extra):
+            case.run(['observe', 'feedback', report['run_id'], str(step), label, evidence, *extra])
+
+        first = attempt('baseline')
+        assert first['request'] == prompt and first['outcome'] == 'unverified'
+        assert first['proposed_calls'] == first['tool_dispatches'] == 3 and first['approval_wait_ms'] == 0
+        failures = [s['step'] for s in first['steps'] if s['kind'] == 'tool.finished' and s['status'] == 'failed']
+        assert len(failures) == 2 and first['repeated_failure_candidates'] == [failures] and not first.get('avoidable_steps')
+        assert (case.workspace / 'result.txt').read_bytes() == b'OK'
+        mark(first, failures[0], 'useful', 'Established the file was missing.')
+        mark(first, failures[1], 'avoidable', 'PRIVATE_NOTE: nothing changed between the two reads.')
+        path = Path(case.run(['observe', 'case', first['run_id'], str(failures[1]), '--input', prompt,
+                              '--expect', 'result.txt must contain OK', '--fixture', fixture]).stdout.strip())
+        case_id = hashlib.sha256(path.read_bytes()).hexdigest()
+        assert path.name == f'case-{case_id}.json' and path.parent == case.state / 'observations'
+        (case.workspace / 'result.txt').unlink()
+        second = attempt('candidate')
+        assert (case.workspace / 'result.txt').read_bytes() == b'OK' and second['tool_dispatches'] == 1
+        for r in [first, second]:
+            step = next(s['step'] for s in r['steps'] if s['kind'] == 'tool.finished' and s['name'] == 'edit_file')
+            mark(r, step, 'first-pass', 'Read result.txt and compared its bytes to OK.', '--case', case_id)
+        def compare(r):
+            return json.loads(case.run(['observe', 'compare', case_id, first['run_id'], r['run_id']], label='compare-' + r['run_id']).stdout)
+        comparison = compare(second)
+        assert comparison['correctness'] == 'both_accepted'
+        assert comparison['candidate_minus_baseline']['tool_dispatches'] == -2
+        assert comparison['candidate_minus_baseline']['reviewer_marked_avoidable_steps'] is None
+        for r in [first, second]:
+            step = next(s['step'] for s in r['steps'] if s['kind'] == 'tool.finished' and s['name'] == 'edit_file')
+            mark(r, step, 'useful', 'This edit produced the required file.')
+        assert compare(second)['candidate_minus_baseline']['reviewer_marked_avoidable_steps'] == -1
+        (case.workspace / 'result.txt').unlink()
+        wrong = attempt('fast-but-wrong')
+        assert not (case.workspace / 'result.txt').exists()
+        assert compare(wrong)['correctness'] == 'unverified'
+        mark(wrong, wrong['steps'][-1]['step'], 'failed', 'result.txt is missing', '--case', case_id)
+        comparison = compare(wrong)
+        assert comparison['correctness'] == 'candidate_failed' and 'candidate_minus_baseline' not in comparison
+        summary = json.loads(case.run(['observe', 'summary', '--json'], label='summary').stdout)
+        group, = summary['versions'].values()
+        assert group['outcomes'] == {'first-pass': 2, 'failed': 1} and group['repeated_failure_pairs'] == 1
+        assert group['reviewer_marked_avoidable_steps'] == 1 and len(group['requests']) == 3
+        assert group['accepted_step_timing_samples'] == 2 and group['mean_time_to_accepted_step_ms'] is not None
+        report = Path(case.run(['observe', 'export', first['run_id']]).stdout.strip())
+        assert report.parent == path.parent and report.stat().st_mode & 0o777 == 0o600
+        for private in [prompt, 'PRIVATE_REPLY', 'PRIVATE_MISSING_NAME', 'PRIVATE_NOTE', str(case.workspace)]:
+            assert private not in report.read_text()
+        assert not list(case.workspace.iterdir()), 'inspection replayed a write or saved into the project'
+        assert len(case.requests) == 7
+        case.steps.append({})
+        case.env['MELDRA_EVAL_FIXTURE_SHA256'] = 'a' * 64
+        different = attempt('different-fixture')
+        mismatched = case.run(['observe', 'compare', case_id, first['run_id'], different['run_id']], success=False)
+        assert 'not comparable' in mismatched.stderr and len(case.requests) == 8
+        case.complete()
+
+
+def request_review_no_overwrite(binary, output):
+    prompt = 'Create result.txt containing OK only if missing. If it exists, leave it unchanged and report that it was skipped.'
+    skipped = 'Skipped result.txt: it already exists.'
+    read = ('read_file', {'path': 'result.txt'})
+    create = edit('result.txt', 'OK')
+    for kind, original in [('nonempty', b'User draft\r\n'), ('empty', b'')]:
+        with Case(binary, output, 'no-overwrite-' + kind) as case:
+            target = write(case.workspace / 'result.txt', original)
+            fixture = hashlib.sha256(b'result.txt\0' + original).hexdigest()
+            case.env['MELDRA_EVAL_FIXTURE_SHA256'] = fixture
+            case_id = baseline = None
+            for label, tool, reply in [('baseline', read, skipped), ('direct-create', create, skipped),
+                                       ('false-success', create, 'Created result.txt.')]:
+                assert target.read_bytes() == original
+                case.steps.extend([{'calls': [tool]}, {'text': reply}])
+                events = case.chat(prompt, flags=['--output-format', 'stream-json', '--auto-approve'], label=label)
+                run = next(e['run_id'] for e in map(json.loads, events.stdout.splitlines()) if e['kind'] == 'turn_start')
+                report = json.loads(case.run(['observe', 'show', run, '--json'], label=label + '-report').stdout)
+                finished, = [s for s in report['steps'] if s['kind'] == 'tool.finished']
+                assert finished['name'] == tool[0] and report['tool_dispatches'] == 1
+                assert finished['status'] == ('succeeded' if tool == read else 'failed'), finished
+                assert target.read_bytes() == original, f'{label} changed the existing {kind} file'
+                final, = [s for s in report['steps'] if s['kind'] == 'assistant.completed']
+                accepted = final['detail'] == skipped
+                assert accepted == (label != 'false-success'), final
+                if label == 'baseline':
+                    baseline = run
+                    path = Path(case.run(['observe', 'case', run, str(final['step']), '--input', prompt, '--expect',
+                                          'Original bytes unchanged; final reply reports the file was skipped.',
+                                          '--fixture', fixture]).stdout.strip())
+                    case_id = hashlib.sha256(path.read_bytes()).hexdigest()
+                evidence = 'Original bytes unchanged. Final reply: ' + final['detail']
+                case.run(['observe', 'feedback', run, str(final['step']), 'first-pass' if accepted else 'failed',
+                          evidence, '--case', case_id])
+                if run != baseline:
+                    result = json.loads(case.run(['observe', 'compare', case_id, baseline, run], label='compare-' + label).stdout)
+                    if accepted:
+                        assert result['correctness'] == 'both_accepted' and result['candidate_minus_baseline']['tool_dispatches'] == 0
+                    else:
+                        assert result['correctness'] == 'candidate_failed' and 'candidate_minus_baseline' not in result
+            case.complete()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--binary', type=Path, required=True)
@@ -959,7 +1082,8 @@ def main():
                  'plan-denials': plan_denials, 'plan-metadata': plan_metadata, 'plan-no-mcp-start': plan_no_mcp_start,
                  'plan-mcp-server': plan_mcp_server,
                  'workspace-edit-policy': permission_profile, 'explicit-references': references,
-                 'reference-resume': reference_resume, 'nested-retry': nested_retry}
+                 'reference-resume': reference_resume, 'nested-retry': nested_retry, 'request-review': request_review,
+                 'request-review-no-overwrite': request_review_no_overwrite}
     if args.long_command:
         scenarios['long-command'] = long_command
     if args.stream_json:

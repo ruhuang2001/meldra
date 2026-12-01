@@ -32,15 +32,16 @@ type OutputImage struct {
 }
 
 type Result struct {
-	Content     []ContentPart    `json:"-"`
-	Attachments []OutputArtifact `json:"-"`
-	Status      string           `json:"status"`
-	Output      string           `json:"output"`
-	Error       string           `json:"error,omitempty"`
-	ExitCode    *int             `json:"exit_code,omitempty"`
-	DurationMS  int64            `json:"duration_ms"`
-	Truncated   bool             `json:"truncated"`
-	Retryable   bool             `json:"retryable"`
+	Content      []ContentPart    `json:"-"`
+	Attachments  []OutputArtifact `json:"-"`
+	Status       string           `json:"status"`
+	Output       string           `json:"output"`
+	Error        string           `json:"error,omitempty"`
+	ExitCode     *int             `json:"exit_code,omitempty"`
+	DurationMS   int64            `json:"duration_ms"`
+	ApprovalWait time.Duration    `json:"-"`
+	Truncated    bool             `json:"truncated"`
+	Retryable    bool             `json:"retryable"`
 }
 
 type Observation struct {

@@ -61,8 +61,8 @@ The documentation site is organized by task:
 - **Get started:** [Introduction](docs/index.md) and [Quickstart](docs/quickstart.md).
 - **Guides:** [modes](docs/guides/modes.md), [project context](docs/guides/project-context.md),
   [sessions and controls](docs/guides/controls.md), [commands](docs/guides/commands.md),
-  [context compaction](docs/guides/context-compaction.md), and
-  [custom slash commands](docs/guides/slash-commands.md).
+  [context compaction](docs/guides/context-compaction.md), [custom slash commands](docs/guides/slash-commands.md),
+  and [reviewing a request](docs/guides/request-review.md) (unreleased).
 - **Integrations:** [MCP](docs/integrations/mcp.md), [Skills](docs/integrations/skills.md),
   [Agent Plugins](docs/integrations/plugins.md), [Hooks](docs/integrations/hooks.md), and [web tools](docs/integrations/web-tools.md).
 - **Reference:** [configuration](docs/reference/configuration.md),

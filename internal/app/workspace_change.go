@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
 func (w *Workspace) editFile(raw json.RawMessage) (string, error) {
@@ -371,6 +372,11 @@ func (w *Workspace) requestApproval(request ApprovalRequest) (approved bool) {
 		w.presentApproval(request)
 		return true
 	}
+	started := time.Now()
+	defer func() {
+		wait := time.Since(started)
+		tool.Observe(w.ctx, func(o *tool.Observation) { o.Result.ApprovalWait += wait })
+	}()
 	if w.approve != nil {
 		return w.approve(w.ctx, request)
 	}
