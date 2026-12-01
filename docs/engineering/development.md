@@ -51,8 +51,7 @@ cleanup reached an empty baseline. PR checks compare it with the base commit
 and reject new allowances. Use `make comment-lint COMMENT_BASE=origin/main`
 to run that comparison locally.
 
-Run `/delete-comment [paths]` in Meldra to repeat the audit. The command loads
-the repository's `$delete-comment` skill. The original classifications and
+The original classifications and
 decision records are in the [comment audit](https://github.com/ruhuang2001/meldra/blob/main/engineering/history/comment-audit.md).
 `make comment-lint-e2e` verifies the rule with disposable repositories and
 writes `.artifacts/checks/comment-lint.json`. Both local check targets and CI
