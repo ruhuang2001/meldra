@@ -32,6 +32,10 @@ type requestSummary struct {
 	Proposed           *int           `json:"proposed_calls"`
 	Dispatched         int            `json:"tool_dispatches"`
 	ReviewedDispatches int            `json:"reviewed_dispatches"`
+	InputTokens        int64          `json:"input_tokens,omitzero"`
+	OutputTokens       int64          `json:"output_tokens,omitzero"`
+	LargestOutputBytes int            `json:"largest_tool_output_bytes,omitzero"`
+	LargestOutputTool  string         `json:"largest_tool_output_tool,omitempty"`
 	ToolSuccessRates   toolRates      `json:"tool_success_rates,omitempty"`
 	RepeatFailures     [][2]int64     `json:"repeated_failure_candidates,omitempty"`
 	Avoidable          []int64        `json:"avoidable_steps,omitempty"`
@@ -237,6 +241,8 @@ func inspectRequest(ctx context.Context, db *taskstore.Store, h *taskstore.Histo
 				proposalBatches++
 				proposed += *m.Proposed
 			}
+			r.InputTokens += m.InputTokens
+			r.OutputTokens += m.OutputTokens
 			if !details {
 				m.ResponseID, m.ProposalText = "", ""
 				if m.Purpose != "compaction" && m.Purpose != "turn" {
@@ -265,6 +271,9 @@ func inspectRequest(ctx context.Context, db *taskstore.Store, h *taskstore.Histo
 			if string(c.Status) == e.Status {
 				endStatus[c.ID] = c.Status
 				s.ExitCode = c.Result.ExitCode
+				if len(c.Result.Output) > r.LargestOutputBytes {
+					r.LargestOutputBytes, r.LargestOutputTool = len(c.Result.Output), c.Name
+				}
 				for _, ref := range c.Result.Artifacts {
 					s.Artifacts = append(s.Artifacts, ref.ID)
 				}
@@ -458,7 +467,7 @@ const reportTemplate = `<!DOCTYPE html>
     {{if .TaskLimitReached}}<p>Review limited to the latest 1000 workspace tasks.</p>{{end}}
     {{range $version, $g := .Versions}}
         <section><h2>Version: {{$version}}</h2>
-        <p>Requests: {{len $g.Requests}} | Verified: {{$g.Verified}} (First-pass: {{(index $g.Outcomes "first-pass")}}, Rework: {{(index $g.Outcomes "rework")}}, Failed: {{(index $g.Outcomes "failed")}}) | Unverified: {{(index $g.Outcomes "unverified")}}</p>
+        <p>Requests: {{len $g.Requests}} | Verified: {{$g.Verified}} (First-pass: {{(index $g.Outcomes "first-pass")}}, Rework: {{(index $g.Outcomes "rework")}}, Failed: {{(index $g.Outcomes "failed")}}) | Unverified: {{(index $g.Outcomes "unverified")}} | Tokens: {{$g.InputTokens}} in / {{$g.OutputTokens}} out | Largest tool output: {{$g.LargestOutputByte}} bytes ({{or $g.LargestOutputTool "none"}})</p>
         <div class="scroll"><table><caption>Tool outcomes by version</caption>
             <tr><th>Tool</th><th>Success rate</th><th>Samples</th><th>Succeeded</th><th>Failed</th><th>Unknown</th><th>Declined</th><th>Cancelled</th></tr>
             {{range $name, $t := $g.ToolSuccessRates}}<tr><td>{{$name}}</td><td>{{percent $t.Rate}}</td><td>{{$t.Samples}}</td><td>{{$t.Succeeded}}</td><td>{{$t.Failed}}</td><td>{{$t.Unknown}}</td><td>{{$t.Declined}}</td><td>{{$t.Cancelled}}</td></tr>
@@ -470,6 +479,8 @@ const reportTemplate = `<!DOCTYPE html>
                 <th>Outcome</th>
                 <th>Time to Accepted (ms)</th>
                 <th>Dispatches</th>
+                <th>Tokens in / out</th>
+                <th>Largest tool output</th>
                 <th>Tool Success Rates</th>
             </tr>
             {{range $r := $g.Requests}}
@@ -478,6 +489,8 @@ const reportTemplate = `<!DOCTYPE html>
                 <td>{{$r.Outcome}}</td>
                 <td>{{if $r.UsableMS}}{{$r.UsableMS}}{{else}}unknown{{end}}</td>
                 <td>{{$r.Dispatched}}</td>
+                <td>{{$r.InputTokens}} / {{$r.OutputTokens}}</td>
+                <td>{{$r.LargestOutputBytes}} bytes ({{or $r.LargestOutputTool "none"}})</td>
                 <td>
                     <ul>
                     {{range $tool, $t := $r.ToolSuccessRates}}
@@ -493,14 +506,16 @@ const reportTemplate = `<!DOCTYPE html>
 </html>
 `
 
+func percentText(rate *float64) string {
+	if rate == nil {
+		return "N/A"
+	}
+	return fmt.Sprintf("%.1f%%", *rate*100)
+}
+
 func renderHTMLSummary(data workspaceReview, out io.Writer) error {
 	funcMap := template.FuncMap{
-		"percent": func(rate *float64) string {
-			if rate == nil {
-				return "N/A"
-			}
-			return fmt.Sprintf("%.1f%%", *rate*100)
-		},
+		"percent": percentText,
 	}
 	tmpl, err := template.New("report").Funcs(funcMap).Parse(reportTemplate)
 	if err != nil {

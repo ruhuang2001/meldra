@@ -107,6 +107,42 @@ func TestObserveRepeatedRequestsAndFeedback(t *testing.T) {
 	}
 }
 
+func TestObserveSummaryReportsTokensAndOversizedToolOutput(t *testing.T) {
+	fixture := strings.Repeat("c", 64)
+	t.Setenv("MELDRA_EVAL_FIXTURE_SHA256", fixture)
+	var n int
+	agent, paths := recordedAgent(t, inferenceFunc(func(context.Context, provider.Request, provider.Options, provider.Observer) (provider.Result, error) {
+		n++
+		if n == 1 {
+			response := callResponse("big-read", "read_file", `{"path":"big.txt"}`)
+			response.InputTokens, response.OutputTokens = 1000, 40
+			return provider.Result{Response: response}, nil
+		}
+		response := finishResponse()
+		response.InputTokens, response.OutputTokens = 3000, 30
+		return provider.Result{Response: response}, nil
+	}), nil)
+	t.Setenv(MeldraHomeEnv, paths.Home)
+	if err := os.WriteFile(filepath.Join(agent.session.Workspace, "big.txt"), []byte(strings.Repeat("x", 4096)+"\n"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	if err := agent.RunTurn(t.Context(), "read the big file"); err != nil {
+		t.Fatal(err)
+	}
+	report := observedRun(t, agent.execution.run.ID)
+	if report.InputTokens != 4000 || report.OutputTokens != 70 || report.LargestOutputBytes < 4000 || report.LargestOutputTool != "read_file" {
+		t.Fatalf("missing token or output measurement: %+v", report.requestSummary)
+	}
+	summary := observeOutput(t, "summary", "--workspace", agent.session.Workspace)
+	if !strings.Contains(summary, "Tokens: 4000 in / 70 out") || !strings.Contains(summary, "from read_file") {
+		t.Fatal(summary)
+	}
+	page := observeOutput(t, "summary", "--workspace", agent.session.Workspace, "--html")
+	if !strings.Contains(page, "4000 in / 70 out") || !strings.Contains(page, "bytes (read_file)") {
+		t.Fatal(page)
+	}
+}
+
 func TestObserveMissingMeasurementsAndApprovalTime(t *testing.T) {
 	var n int
 	agent, paths := recordedAgent(t, inferenceFunc(func(context.Context, provider.Request, provider.Options, provider.Observer) (provider.Result, error) {

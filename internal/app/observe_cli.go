@@ -1,6 +1,7 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -194,14 +195,18 @@ func msText(v *int64) string {
 }
 
 type versionReview struct {
-	ToolSuccessRates toolRates        `json:"tool_success_rates,omitempty"`
-	Outcomes         map[string]int   `json:"outcomes"`
-	Verified         int              `json:"verified"`
-	UsableSamples    int              `json:"accepted_step_timing_samples"`
-	MeanUsableMS     *int64           `json:"mean_time_to_accepted_step_ms"`
-	RepeatCandidates int              `json:"repeated_failure_pairs"`
-	Avoidable        int              `json:"reviewer_marked_avoidable_steps"`
-	Requests         []requestSummary `json:"requests"`
+	ToolSuccessRates  toolRates        `json:"tool_success_rates,omitempty"`
+	Outcomes          map[string]int   `json:"outcomes"`
+	Verified          int              `json:"verified"`
+	UsableSamples     int              `json:"accepted_step_timing_samples"`
+	MeanUsableMS      *int64           `json:"mean_time_to_accepted_step_ms"`
+	RepeatCandidates  int              `json:"repeated_failure_pairs"`
+	Avoidable         int              `json:"reviewer_marked_avoidable_steps"`
+	InputTokens       int64            `json:"input_tokens,omitzero"`
+	OutputTokens      int64            `json:"output_tokens,omitzero"`
+	LargestOutputTool string           `json:"largest_output_tool,omitempty"`
+	LargestOutputByte int              `json:"largest_output_bytes,omitzero"`
+	Requests          []requestSummary `json:"requests"`
 }
 
 type workspaceReview struct {
@@ -278,6 +283,11 @@ func observeSummary(ctx context.Context, db *taskstore.Store, args []string, out
 				}
 				g.RepeatCandidates += len(r.RepeatFailures)
 				g.Avoidable += len(r.Avoidable)
+				g.InputTokens += r.InputTokens
+				g.OutputTokens += r.OutputTokens
+				if r.LargestOutputBytes > g.LargestOutputByte {
+					g.LargestOutputByte, g.LargestOutputTool = r.LargestOutputBytes, r.LargestOutputTool
+				}
 			}
 			if missing {
 				result.MissingHistory = append(result.MissingHistory, t.ID)
@@ -303,8 +313,13 @@ func observeSummary(ctx context.Context, db *taskstore.Store, args []string, out
 		g := result.Versions[version]
 		fmt.Fprintf(w, "Meldra %s: %d requests; %d verified (%d first-pass, %d rework, %d failed); %d unverified.\n", sanitizeTerminalText(version), len(g.Requests), g.Verified, g.Outcomes["first-pass"], g.Outcomes["rework"], g.Outcomes["failed"], g.Outcomes["unverified"])
 		fmt.Fprintf(w, "  Mean time to accepted step: %s (%d measured); %d repeated failure pairs, %d steps marked avoidable.\n", msText(g.MeanUsableMS), g.UsableSamples, g.RepeatCandidates, g.Avoidable)
+		fmt.Fprintf(w, "  Tokens: %d in / %d out; largest tool output: %d bytes from %s.\n", g.InputTokens, g.OutputTokens, g.LargestOutputByte, sanitizeTerminalText(cmp.Or(g.LargestOutputTool, "none")))
+		for _, name := range slices.Sorted(maps.Keys(g.ToolSuccessRates)) {
+			t := g.ToolSuccessRates[name]
+			fmt.Fprintf(w, "  Tool %s: %s (%d/%d succeeded; %d unknown, %d declined, %d cancelled).\n", sanitizeTerminalText(name), percentText(t.Rate), t.Succeeded, t.Samples(), t.Unknown, t.Declined, t.Cancelled)
+		}
 		for _, r := range g.Requests {
-			fmt.Fprintf(w, "  %s  %-10s  to accepted step: %s; %d dispatches; repeated failure steps %v; marked avoidable %v\n", r.RunID, r.Outcome, msText(r.UsableMS), r.Dispatched, r.RepeatFailures, r.Avoidable)
+			fmt.Fprintf(w, "  %s  %-10s  to accepted step: %s; %d dispatches; %d in / %d out; largest output %d bytes from %s; repeated failure steps %v; marked avoidable %v\n", r.RunID, r.Outcome, msText(r.UsableMS), r.Dispatched, r.InputTokens, r.OutputTokens, r.LargestOutputBytes, sanitizeTerminalText(cmp.Or(r.LargestOutputTool, "none")), r.RepeatFailures, r.Avoidable)
 		}
 	}
 	if len(result.MissingHistory) > 0 {
