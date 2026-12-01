@@ -295,6 +295,10 @@ func allowedGit(args []string) bool {
 		return allIn(args[1:], []string{"--short", "--porcelain"})
 	case "diff":
 		return allIn(args[1:], []string{"--", "--cached", "--stat", "--name-only", "--name-status"})
+	case "ls-files":
+		return allIn(args[1:], []string{"--cached", "--modified", "--deleted", "--others", "--exclude-standard", "--deduplicate", "--full-name"})
+	case "ls-tree":
+		return allowedGitLsTree(args[1:])
 	case "log":
 		for _, argument := range args[1:] {
 			if argument == "--oneline" || argument == "--stat" || argument == "--" || regexp.MustCompile(`^-[1-9][0-9]*$`).MatchString(argument) {
@@ -306,6 +310,22 @@ func allowedGit(args []string) bool {
 	default:
 		return false
 	}
+}
+
+func allowedGitLsTree(args []string) bool {
+	names, refs := false, 0
+	for _, argument := range args {
+		switch {
+		case argument == "--name-only":
+			names = true
+		case argument == "-r" || argument == "--long":
+		case argument == "HEAD" || regexp.MustCompile(`^(HEAD~\d+|[0-9a-f]{7,40})$`).MatchString(argument):
+			refs++
+		default:
+			return false
+		}
+	}
+	return names && refs == 1
 }
 
 func allIn(xs, ok []string) bool {
@@ -324,23 +344,47 @@ func allIn(xs, ok []string) bool {
 }
 
 func allSafeArgs(args []string) bool {
+	_, unsafe := unsafeArg(args)
+	return !unsafe
+}
+
+func unsafeArg(args []string) (string, bool) {
 	for _, a := range args {
-		if strings.ContainsAny(a, "\x00\n\r") || filepath.IsAbs(a) || a == ".." || strings.HasPrefix(a, ".."+string(filepath.Separator)) || a == "-C" || strings.HasPrefix(a, "-C=") || strings.HasPrefix(a, "--git-dir") || strings.HasPrefix(a, "--work-tree") || strings.HasPrefix(a, "--output") || a == "--ext-diff" || a == "--textconv" || strings.HasPrefix(a, "--open-files-in-pager") || strings.HasPrefix(a, "-exec") || strings.HasPrefix(a, "-toolexec") || strings.HasPrefix(a, "-vettool") || a == "-o" || strings.HasPrefix(a, "-o=") || strings.HasPrefix(a, "-coverprofile") {
-			return false
+		escapes := a == ".." || strings.HasPrefix(a, ".."+string(filepath.Separator)) || strings.HasPrefix(filepath.Clean(a), ".."+string(filepath.Separator))
+		if strings.ContainsAny(a, "\x00\n\r") || filepath.IsAbs(a) || escapes || a == "-C" || strings.HasPrefix(a, "-C=") || strings.HasPrefix(a, "--git-dir") || strings.HasPrefix(a, "--work-tree") || strings.HasPrefix(a, "--output") || a == "--ext-diff" || a == "--textconv" || strings.HasPrefix(a, "--open-files-in-pager") || strings.HasPrefix(a, "-exec") || strings.HasPrefix(a, "-toolexec") || strings.HasPrefix(a, "-vettool") || a == "-o" || strings.HasPrefix(a, "-o=") || strings.HasPrefix(a, "-coverprofile") {
+			return a, true
 		}
 	}
-	return true
+	return "", false
 }
 
 func (w *Workspace) execute(command string, args []string, seconds int) (string, error) {
 	return w.executeWithApproval(command, args, seconds, true)
 }
 
+func commandRejection(command string, args []string) error {
+	if argument, unsafe := unsafeArg(args); unsafe {
+		return fmt.Errorf("run_command rejected: %q is outside the workspace-safe argument set (absolute paths, parent references, newlines, and build output redirection are refused); keep arguments relative and inside the workspace", argument)
+	}
+	switch {
+	case command != filepath.Base(command):
+		return fmt.Errorf("run_command rejected: %q is a path, not a bare executable name; run an allowlisted program such as go, python3, npm, make, or git", command)
+	case command == "python3" && slices.Contains(args, "-c"):
+		return fmt.Errorf("run_command rejected: python3 -c is not allowlisted because inline code bypasses workspace file review; write the logic to a .py file with create_file and run python3 that file")
+	case filepath.Ext(command) == ".py":
+		return fmt.Errorf("run_command rejected: run Python with python3 <script.py>, not by executing %q directly", command)
+	}
+	if command == "git" {
+		return fmt.Errorf("run_command rejected: %q is not an allowlisted read-only git invocation; allowed are git status --short, git diff [--cached] [--stat|--name-only|--name-status], git log [--oneline|--stat|-N], git ls-files, and git ls-tree --name-only <ref>. Use list_files, search_files, or git_review instead", strings.Join(append([]string{command}, args...), " "))
+	}
+	return fmt.Errorf("run_command rejected: %q is not allowlisted; allowed are workspace Python scripts and pytest, go build/test/run/generate/fmt, npm/pnpm scripts, cargo check/test/build, make, gofmt, and read-only git (run a git command to see which subcommands are allowed). Use read_file, search_files, or list_files to inspect files", strings.Join(append([]string{command}, args...), " "))
+}
+
 func (w *Workspace) prepareCommand(command string, args []string, seconds int) (commandSpec, error) {
 	args = slices.Clone(args)
 	configured, custom := w.commandExecutables[command]
 	if !custom && !allowed(command, args) {
-		return commandSpec{}, fmt.Errorf("command is not allowlisted")
+		return commandSpec{}, commandRejection(command, args)
 	}
 	if command == "python3" && len(args) >= 2 && args[0] == "-m" && args[1] == "pytest" {
 		if err := w.validatePytestArgs(args[2:]); err != nil {

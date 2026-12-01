@@ -5,7 +5,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -100,6 +104,240 @@ func TestWorkspaceProtectsMeldraConfiguration(t *testing.T) {
 	}
 	if strings.Contains(listing, "credentials.env") {
 		t.Fatalf("list_files exposed protected files: %s", listing)
+	}
+}
+
+func TestWorkspaceListFilesSkipsDependenciesAndCapsBytes(t *testing.T) {
+	root := t.TempDir()
+	for _, dir := range []string{"src", "node_modules/left-pad", "frontend/node_modules/react", "docs/vendor/lib"} {
+		if err := os.MkdirAll(filepath.Join(root, dir), 0o750); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(root, "src", "main.go"), []byte("package main\n"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "node_modules", "left-pad", "index.js"), []byte("module.exports = 1\n"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	w, _ := testWorkspace(t, root, "", true)
+	listing, err := callTool(t, w, "list_files", map[string]any{"path": ""})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, hidden := range []string{"left-pad", "index.js", "react", "vendor/lib"} {
+		if strings.Contains(listing, hidden) {
+			t.Fatalf("list_files descended into a dependency directory (%s): %s", hidden, listing)
+		}
+	}
+	for _, shown := range []string{"src/", "src/main.go", "node_modules/", "docs/vendor/"} {
+		if !strings.Contains(listing, shown) {
+			t.Fatalf("list_files did not report %s: %s", shown, listing)
+		}
+	}
+	if !strings.Contains(listing, "[skipped dependency directories: ") {
+		t.Fatalf("list_files gave no dependency hint: %s", listing)
+	}
+}
+
+func TestWorkspaceSearchSkipsDependencyDirectoriesButHonorsAnExplicitRoot(t *testing.T) {
+	root := t.TempDir()
+	for _, dir := range []string{"src", "node_modules/dep"} {
+		if err := os.MkdirAll(filepath.Join(root, dir), 0o750); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(root, "src", "main.go"), []byte("// NEEDLE in source\n"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "node_modules", "dep", "index.js"), []byte("// NEEDLE in dependency\n"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	w, _ := testWorkspace(t, root, "", true)
+	listing, err := callTool(t, w, "search_files", map[string]any{"query": "NEEDLE", "path": nil, "glob": "*Taskfile*", "max_results": 5, "regex": nil})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(listing, "truncated") {
+		t.Fatalf("a repository with node_modules still hit the walk bound: %s", listing)
+	}
+	found, err := callTool(t, w, "search_files", map[string]any{"query": "NEEDLE", "path": nil, "glob": nil, "max_results": 5, "regex": nil})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(found, "dependency") || !strings.Contains(found, "main.go") {
+		t.Fatalf("search descended into node_modules: %s", found)
+	}
+	explicit, err := callTool(t, w, "search_files", map[string]any{"query": "NEEDLE", "path": "node_modules/dep", "glob": nil, "max_results": 5, "regex": nil})
+	if err != nil || !strings.Contains(explicit, "dependency") {
+		t.Fatalf("explicit dependency search = %q, %v", explicit, err)
+	}
+}
+
+func TestWorkspaceSearchReadsPastTheOldByteBudget(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "small.go"), []byte("// build:frontend one\n// build:frontend two\n"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	var big strings.Builder
+	row := strings.Repeat("x", 100) + "\n"
+	for range 300000 {
+		big.WriteString(row)
+	}
+	deepOffset := big.Len()
+	big.WriteString("// build:frontend deep in a single large file\n")
+	if err := os.WriteFile(filepath.Join(root, "bundle.txt"), []byte(big.String()), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	if deepOffset <= 8<<20 {
+		t.Fatalf("fixture puts the deep match at %d bytes, inside the old per-file budget", deepOffset)
+	}
+	if err := os.WriteFile(filepath.Join(root, "binary.bin"), []byte("needle\x00rest\n"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	w, _ := testWorkspace(t, root, "", true)
+	found, err := callTool(t, w, "search_files", map[string]any{"query": "build:frontend", "path": nil, "glob": nil, "max_results": 20, "regex": nil})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(found, "truncated") {
+		t.Fatalf("search truncated before reaching the deep match: %s", found)
+	}
+	if hits := strings.Count(found, "build:frontend"); hits != 3 {
+		t.Fatalf("search returned %d matches, want 3 (2 in small.go, 1 deep in bundle.txt): %s", hits, found)
+	}
+	if !strings.Contains(found, "bundle.txt:300001:") {
+		t.Fatalf("deep match lost its line number: %s", found)
+	}
+	if strings.Contains(found, "binary.bin") {
+		t.Fatalf("a binary file matched as text: %s", found)
+	}
+}
+
+func TestWorkspaceSearchSpendsTheResultLimitAcrossFiles(t *testing.T) {
+	root := t.TempDir()
+	var first strings.Builder
+	for i := range 60 {
+		first.WriteString(fmt.Sprintf("match %d\n", i))
+	}
+	if err := os.WriteFile(filepath.Join(root, "a.txt"), []byte(first.String()), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "b.txt"), []byte(first.String()), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	w, _ := testWorkspace(t, root, "", true)
+	found, err := callTool(t, w, "search_files", map[string]any{"query": "match", "path": nil, "glob": nil, "max_results": 100, "regex": nil})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hits := strings.Count(found, "match "); hits != 100 {
+		t.Fatalf("search returned %d matches, want the full max_results of 100: %d line(s)", hits, strings.Count(found, "\n"))
+	}
+	if !strings.Contains(found, "b.txt:") {
+		t.Fatal("the second file was cut off before the limit was spent")
+	}
+	if !strings.Contains(found, "[truncated search: 100 results") {
+		t.Fatalf("no truncation note at the limit: %s", found)
+	}
+}
+
+func TestWorkspaceSearchAnchorsAgainstCRLFLineEndings(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "windows.ini"), []byte("name=value\r\n\r\nother=x\r\n"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	w, _ := testWorkspace(t, root, "", true)
+	found, err := callTool(t, w, "search_files", map[string]any{"query": "^name=value$", "path": nil, "glob": nil, "max_results": 20, "regex": true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Count(found, "windows.ini:1:") != 1 || strings.Contains(found, "\r") {
+		t.Fatalf("anchored match against a CRLF line failed: %q", found)
+	}
+	blank, err := callTool(t, w, "search_files", map[string]any{"query": "^$", "path": nil, "glob": nil, "max_results": 20, "regex": true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Count(blank, "windows.ini:") != 1 || !strings.Contains(blank, "windows.ini:2:") {
+		t.Fatalf("blank line did not match an anchored empty-line pattern: %q", blank)
+	}
+}
+
+func TestWorkspaceSearchReadsUnterminatedLinesAtBufferBoundaries(t *testing.T) {
+	root := t.TempDir()
+	for _, size := range []int{65535, 65536, 131072} {
+		body := strings.Repeat("x", size-len("NEEDLE")) + "NEEDLE"
+		if err := os.WriteFile(filepath.Join(root, fmt.Sprintf("exact-%d.txt", size)), []byte(body), 0o640); err != nil {
+			t.Fatal(err)
+		}
+	}
+	oversized := strings.Repeat("y", (1<<20)+1) + "NEEDLE\n"
+	if err := os.WriteFile(filepath.Join(root, "minified.js"), []byte(oversized), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	w, _ := testWorkspace(t, root, "", true)
+	found, err := callTool(t, w, "search_files", map[string]any{"query": "NEEDLE", "path": nil, "glob": nil, "max_results": 20, "regex": nil})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, size := range []int{65535, 65536, 131072} {
+		if !strings.Contains(found, fmt.Sprintf("exact-%d.txt:1:", size)) {
+			t.Fatalf("unterminated %d-byte line was skipped: %s", size, found)
+		}
+	}
+	if !strings.Contains(found, "1 lines longer than 1024 KiB were not searched") {
+		t.Fatalf("an over-long line was dropped without a notice: %s", found)
+	}
+}
+
+func TestWorkspaceListFilesReportsEncodingTruncation(t *testing.T) {
+	root := t.TempDir()
+	name := strings.Repeat("a", 190)
+	for i := range 80 {
+		if err := os.WriteFile(filepath.Join(root, fmt.Sprintf("%s%02d.txt", name, i)), nil, 0o640); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w, _ := testWorkspace(t, root, "", true)
+	listing, err := callTool(t, w, "list_files", map[string]any{"path": ""})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(listing, "[truncated after ") {
+		t.Fatalf("list_files dropped entries without a truncation note: %s", listing)
+	}
+}
+
+func TestWorkspaceListFilesBoundsLargeTrees(t *testing.T) {
+	root := t.TempDir()
+	deep := filepath.Join(root, "src")
+	if err := os.MkdirAll(deep, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	for i := range 1200 {
+		name := fmt.Sprintf("file-%04d-with-a-reasonably-long-name-to-spend-bytes.go", i)
+		if err := os.WriteFile(filepath.Join(deep, name), nil, 0o640); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w, _ := testWorkspace(t, root, "", true)
+	listing, err := callTool(t, w, "list_files", map[string]any{"path": ""})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(listing) > maxListBytes {
+		t.Fatalf("list_files returned %d bytes, over the %d byte budget", len(listing), maxListBytes)
+	}
+	var items []string
+	if err := json.Unmarshal([]byte(listing), &items); err != nil {
+		t.Fatalf("list_files did not return JSON: %v", err)
+	}
+	if len(items) < 2 || !strings.HasPrefix(items[len(items)-1], "[truncated after ") {
+		t.Fatalf("list_files gave no truncation hint: %d items", len(items))
+	}
+	if !strings.HasPrefix(items[len(items)-2], "src/file-") {
+		t.Fatalf("list_files hint replaced the listing: %v", items[max(0, len(items)-3):])
 	}
 }
 
@@ -1050,7 +1288,7 @@ func TestWorkspaceRunsWorkspaceLocalGoProgram(t *testing.T) {
 	}
 	if _, err := callTool(t, w, "run_command", map[string]any{
 		"command": "go", "args": []string{"run", "./../outside.go"}, "timeout": 30,
-	}); err == nil || !strings.Contains(err.Error(), "not allowlisted") {
+	}); err == nil || !strings.Contains(err.Error(), "outside the workspace-safe argument set") {
 		t.Fatalf("escaping go run error = %v", err)
 	}
 }
@@ -1073,8 +1311,194 @@ func TestWorkspaceRunsWorkspaceLocalPythonProgram(t *testing.T) {
 	}
 	if _, err := callTool(t, w, "run_command", map[string]any{
 		"command": "python3", "args": []string{"../outside.py"}, "timeout": 30,
-	}); err == nil || !strings.Contains(err.Error(), "not allowlisted") {
+	}); err == nil || !strings.Contains(err.Error(), "outside the workspace-safe argument set") {
 		t.Fatalf("escaping python3 error = %v", err)
+	}
+}
+
+func TestRunCommandRejectionExplainsTheRule(t *testing.T) {
+	root := t.TempDir()
+	w, _ := testWorkspace(t, root, "", true)
+	for _, test := range []struct {
+		command string
+		args    []string
+		want    []string
+	}{
+		{"python3", []string{"-c", "print(1)"}, []string{"python3 -c is not allowlisted", "create_file"}},
+		{"python3", []string{"-m", "http.server"}, []string{"not allowlisted", "python3 -m http.server"}},
+		{"go", []string{"run", "./../outside.go"}, []string{"outside the workspace-safe argument set", `"./../outside.go"`}},
+	} {
+		_, err := callTool(t, w, "run_command", map[string]any{"command": test.command, "args": test.args, "timeout": 5})
+		if err == nil {
+			t.Fatalf("%s %v was allowed", test.command, test.args)
+		}
+		for _, want := range test.want {
+			if !strings.Contains(err.Error(), want) {
+				t.Fatalf("%s %v error = %q, want %q", test.command, test.args, err, want)
+			}
+		}
+	}
+}
+
+func TestWebFetchUsesTheConfiguredProxyTunnel(t *testing.T) {
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/plain")
+		_, _ = io.WriteString(w, "PROXY_TUNNEL_MARKER")
+	}))
+	defer origin.Close()
+	originHost, originPort, _ := net.SplitHostPort(strings.TrimPrefix(origin.URL, "http://"))
+
+	var tunnelled []string
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodConnect {
+			t.Errorf("proxy method = %s", r.Method)
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		tunnelled = append(tunnelled, r.Host)
+		upstream, err := net.Dial("tcp", net.JoinHostPort(originHost, originPort))
+		if err != nil {
+			w.WriteHeader(http.StatusBadGateway)
+			return
+		}
+		defer upstream.Close()
+		hijacker, ok := w.(http.Hijacker)
+		if !ok {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		client, buffered, err := hijacker.Hijack()
+		if err != nil {
+			return
+		}
+		defer client.Close()
+		_, _ = buffered.WriteString("HTTP/1.1 200 Connection Established\r\n\r\n")
+		_ = buffered.Flush()
+		go func() { _, _ = io.Copy(upstream, client) }()
+		_, _ = io.Copy(client, upstream)
+	}))
+	defer proxy.Close()
+
+	w, _ := testWorkspace(t, t.TempDir(), "", true)
+	proxyAddress := strings.TrimPrefix(proxy.URL, "http://")
+	if err := w.configureWeb(Settings{WebProxy: proxyAddress}); err != nil {
+		t.Fatal(err)
+	}
+	result, err := callTool(t, w, "web_fetch", map[string]any{"url": "http://meldra-proxied.example/through"})
+	if err != nil {
+		t.Fatalf("proxied fetch failed: %v", err)
+	}
+	if !strings.Contains(result, "PROXY_TUNNEL_MARKER") {
+		t.Fatalf("proxied fetch result = %q", result)
+	}
+	if len(tunnelled) != 1 || tunnelled[0] != "meldra-proxied.example:80" {
+		t.Fatalf("proxy tunnels = %v, want the request's own hostname", tunnelled)
+	}
+}
+
+func TestWebProxyDetection(t *testing.T) {
+	t.Setenv("HTTPS_PROXY", "")
+	t.Setenv("HTTP_PROXY", "")
+	t.Setenv("ALL_PROXY", "")
+	t.Setenv("NO_PROXY", "")
+	t.Setenv("https_proxy", "")
+	t.Setenv("http_proxy", "")
+	t.Setenv("all_proxy", "")
+	t.Setenv("no_proxy", "")
+
+	address, source, _ := resolveWebProxy(" 127.0.0.1:1087 ")
+	if address != "127.0.0.1:1087" || source != "configured" {
+		t.Fatalf("configured proxy = %q (%s)", address, source)
+	}
+	if address, source, _ := resolveWebProxy("socks5://127.0.0.1:1080"); address != "" || source != "" {
+		t.Fatalf("accepted an invalid configured override: %q", address)
+	}
+
+	t.Setenv("HTTPS_PROXY", "http://127.0.0.1:7891")
+	t.Setenv("NO_PROXY", "internal.example, 10.0.0.0/8, *.corp.example, .dotted.example")
+	address, source, bypass := resolveWebProxy("")
+	if address != "127.0.0.1:7891" || source != "system" {
+		t.Fatalf("environment proxy = %q (%s)", address, source)
+	}
+	for _, host := range []string{"internal.example", "git.internal.example", "10.1.2.3", "wiki.corp.example", "api.dotted.example"} {
+		if !hostMatchesBypass(host, bypass) {
+			t.Fatalf("%s should bypass the proxy", host)
+		}
+	}
+	for _, host := range []string{"example.com", "10.1.2.3.example.com", "corp.example.org", "dotted.example"} {
+		if hostMatchesBypass(host, bypass) {
+			t.Fatalf("%s should not bypass the proxy", host)
+		}
+	}
+	if !hostMatchesBypassPort("secure.example", "8443", []string{"secure.example:8443"}) || hostMatchesBypassPort("secure.example", "443", []string{"secure.example:8443"}) {
+		t.Fatal("port-qualified bypass entry must match only its own port")
+	}
+}
+
+func TestScutilProxyDetection(t *testing.T) {
+	sample := `<dictionary> {
+  ExceptionsList : <array> {
+    0 : 192.168.3.167.dns
+    1 : 172.16.0.0/12
+    2 : captive.apple.com
+    3 : localhost
+  }
+  ExcludeSimpleHostnames : 1
+  HTTPEnable : 1
+  HTTPPort : 7890
+  HTTPProxy : 127.0.0.1
+  HTTPSEnable : 1
+  HTTPSPort : 7890
+  HTTPSProxy : 127.0.0.1
+  ProxyAutoConfigEnable : 0
+  SOCKSEnable : 0
+}`
+	proxy := parseScutilProxy(sample)
+	if proxy.address != "127.0.0.1:7890" {
+		t.Fatalf("detected proxy = %q", proxy.address)
+	}
+	if !hostMatchesBypass("192.168.3.167", proxy.bypass) || !hostMatchesBypass("captive.apple.com", proxy.bypass) || hostMatchesBypass("example.com", proxy.bypass) {
+		t.Fatalf("bypass entries = %v", proxy.bypass)
+	}
+	disabled := parseScutilProxy(strings.ReplaceAll(sample, "HTTPEnable : 1", "HTTPEnable : 0"))
+	if disabled.address == "" {
+		t.Fatal("HTTPS proxy should still be detected when HTTP is disabled")
+	}
+	if none := parseScutilProxy(strings.ReplaceAll(strings.ReplaceAll(sample, "HTTPSEnable : 1", "HTTPSEnable : 0"), "HTTPEnable : 1", "HTTPEnable : 0")); none.address != "" {
+		t.Fatalf("disabled proxy reported as %q", none.address)
+	}
+}
+
+func TestWebProxyConfigRejectsLooseAddresses(t *testing.T) {
+	for _, raw := range []string{"socks5://127.0.0.1:7890", "user:pw@127.0.0.1:7890", "127.0.0.1", "http://127.0.0.1:7890/path"} {
+		if _, err := parseWebProxy(raw); err == nil {
+			t.Fatalf("accepted web.proxy %q", raw)
+		}
+	}
+	for raw, want := range map[string]string{"127.0.0.1:7890": "127.0.0.1:7890", "http://localhost:7890": "localhost:7890", "": ""} {
+		got, err := parseWebProxy(raw)
+		if err != nil || got != want {
+			t.Fatalf("parseWebProxy(%q) = %q, %v", raw, got, err)
+		}
+	}
+}
+
+func TestWebFailureDetailNamesTheCause(t *testing.T) {
+	root := t.TempDir()
+	w, _ := testWorkspace(t, root, "", true)
+	if _, err := callTool(t, w, "web_fetch", map[string]any{"url": "http://127.0.0.1:9/"}); err == nil || !strings.Contains(err.Error(), "web URL uses a non-public address") {
+		t.Fatalf("loopback web fetch error = %v", err)
+	}
+	_, err := callTool(t, w, "web_fetch", map[string]any{"url": "http://meldra-probe.invalid/"})
+	if err == nil || !strings.Contains(err.Error(), "DNS resolution failed for meldra-probe.invalid") || strings.Contains(err.Error(), "before a complete response") {
+		t.Fatalf("unresolvable web fetch error = %v", err)
+	}
+}
+
+func TestWebDialRejectsFakeIPDNSWithTheReason(t *testing.T) {
+	_, err := webDialContext(context.Background(), "tcp", "localhost:9")
+	if err == nil || !strings.Contains(err.Error(), "non-public address") {
+		t.Fatalf("loopback dial error = %v", err)
 	}
 }
 

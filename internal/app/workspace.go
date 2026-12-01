@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 )
 
 const (
@@ -22,8 +23,11 @@ const (
 	maxUndoEntryBytes       = 8 << 20
 	maxLineBytes            = 1 << 20
 	maxSearchBytes          = 8 << 20
-	maxSearchFiles          = 5000
-	maxListEntries          = 10000
+	maxSearchEntries        = 100000
+	maxSearchTime           = 30 * time.Second
+	maxListEntries          = 1000
+	maxListBytes            = 16 << 10
+	listBytesBudget         = maxListBytes - 1<<10
 	maxWalkEntries          = 20000
 	maxPatchBytes           = 1 << 20
 	maxChangeFiles          = 32
