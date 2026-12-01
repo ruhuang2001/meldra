@@ -31,6 +31,7 @@ type taskExecution struct {
 	requestControlID   string
 	requestControlRefs []ReferenceSnapshot
 	requestSequence    int64
+	requestAdmitted    bool
 	paused             bool
 	paths              ConfigPaths
 	workspace          *Workspace
@@ -69,10 +70,14 @@ func providerIdentity(base string) string {
 }
 
 func (e *taskExecution) begin(ctx context.Context, goal string) error {
-	if err := validateUserRequest(goal); err != nil {
+	if err := e.startRun(ctx, goal); err != nil {
 		return err
 	}
-	if err := e.startRun(ctx, goal); err != nil {
+	return e.admit(ctx, goal)
+}
+
+func (e *taskExecution) admit(ctx context.Context, goal string) error {
+	if err := validateUserRequest(goal); err != nil {
 		return err
 	}
 	if err := e.recordRequest(ctx, goal); err != nil {
@@ -125,11 +130,7 @@ func (e *taskExecution) prepareTask(ctx context.Context, goal string) (record ta
 	if err != nil {
 		return record, err
 	}
-	record = task.Task{ID: e.session.ID, SessionID: e.session.ID, Goal: truncateSessionMessage(goal), Workspace: e.workspace.root}
-	if goal == "" {
-		record.Goal = "Awaiting an admitted request"
-		record.GoalPending = true
-	}
+	record = task.Task{ID: e.session.ID, SessionID: e.session.ID, Goal: task.GoalAwaitingAdmission, GoalPending: true, Workspace: e.workspace.root}
 	existing, lookupErr := e.db.GetTask(ctx, e.session.ID)
 	if lookupErr == nil {
 		record = existing
@@ -201,6 +202,7 @@ func (e *taskExecution) startPreparedRun(ctx context.Context, record task.Task, 
 	}
 	e.run = run
 	e.resume = false
+	e.requestAdmitted = false
 	e.session.taskSnapshot = true
 	return nil
 }
@@ -216,6 +218,9 @@ func validateUserRequest(goal string) error {
 }
 
 func (e *taskExecution) recordRequest(ctx context.Context, goal string) error {
+	if e.requestAdmitted {
+		return nil
+	}
 	request := recordedUserRequest{Request: truncateSessionMessage(goal), ControlID: e.requestControlID, References: e.requestControlRefs}
 	if len(goal) > maxSessionMessageBytes {
 		ref, artifactErr := e.db.PutArtifact(ctx, e.lease, e.session.ID, "user-request.txt", []byte(goal))
@@ -228,7 +233,7 @@ func (e *taskExecution) recordRequest(ctx context.Context, goal string) error {
 	if err != nil {
 		return e.recordingError(ctx, err)
 	}
-	err = e.db.AdmitRequest(ctx, e.lease, task.Event{TaskID: e.session.ID, RunID: e.run.ID, Kind: "turn.started", Data: data}, request.Request)
+	err = e.db.AdmitRequest(ctx, e.lease, task.Event{TaskID: e.session.ID, RunID: e.run.ID, Kind: "turn.started", Data: data}, truncateSessionMessage(goal))
 	if err != nil {
 		return e.recordingError(ctx, err)
 	}
@@ -237,8 +242,10 @@ func (e *taskExecution) recordRequest(ctx context.Context, goal string) error {
 		return err
 	}
 	e.requestSequence = event.Sequence
+	e.requestAdmitted = true
 	return nil
 }
+
 func (e *taskExecution) close() error {
 	var err error
 	if e.lease != nil {
@@ -251,6 +258,7 @@ func (e *taskExecution) close() error {
 	}
 	return err
 }
+
 func (e *taskExecution) closeWithRunEnd(ctx context.Context) error {
 	snapshot, snapErr := e.readRunEndSnapshot(ctx)
 	closeErr := e.close()

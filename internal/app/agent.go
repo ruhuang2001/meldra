@@ -402,7 +402,7 @@ func (a *Agent) RunTurn(ctx context.Context, userInput string) (err error) {
 			resumeTask, err = a.execution.prepareTask(ctx, "")
 			resumeRunID = taskstore.NewID()
 		} else {
-			err = a.execution.begin(ctx, userInput)
+			err = a.execution.startRun(ctx, userInput)
 		}
 		if err != nil {
 			return err
@@ -453,7 +453,7 @@ func (a *Agent) RunTurn(ctx context.Context, userInput string) (err error) {
 	}
 	a.turnHookContext = promptHook.additionalContext
 	if a.execution != nil {
-		if err := a.execution.recordRequest(ctx, userInput); err != nil {
+		if err := a.execution.admit(ctx, userInput); err != nil {
 			return err
 		}
 	}

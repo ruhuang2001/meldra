@@ -62,6 +62,8 @@ var (
 	ErrArtifactLimit = fmt.Errorf("%w: artifact quota", ErrLimit)
 )
 
+const GoalAwaitingAdmission = "Awaiting an admitted request"
+
 type Task struct {
 	ID                   string    `json:"id"`
 	Goal                 string    `json:"goal"`

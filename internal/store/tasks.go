@@ -72,7 +72,7 @@ func (s *Store) AdmitRequest(ctx context.Context, lease *Lease, event task.Event
 		if err != nil {
 			return err
 		}
-		if t.GoalPending {
+		if t.GoalPending || t.Goal == task.GoalAwaitingAdmission {
 			t.Goal, t.GoalPending = goal, false
 			if err := validateTask(t); err != nil {
 				return err

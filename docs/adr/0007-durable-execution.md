@@ -12,6 +12,13 @@ Use request watermarks and durable events to recover gaps around snapshot commit
 
 The process manager's mutex protects shared handle state. Current ownership can record lifecycle evidence while launch specifications and completed states remain immutable. Session listing returns aggregate diagnostics and omits filenames and errors that may expose prompts, summaries or response IDs. A concrete store owns selection and listing, while runners use the narrower persistence interface. Fault-injection tests simulate a directory-sync failure after rename, reload through recovery, and require an uncertain replacement to block inference. Ownership files remain protected even inside a user-selected workspace. Bounded lookup requires a nonempty provider ID and loads at most one matching record.
 
+A prompt hook can reject a request, so admission follows the hook. A new task
+record starts with the awaiting-admission goal, so only an accepted request
+replaces that goal and appends its request event; rejected text never becomes
+task history. A resumed task keeps the goal it already committed, and a rejected
+prompt in a resumed session creates no Run, so admission is a property of each
+request rather than a rewritten task goal.
+
 For request review, keep execution evidence separate from judgment. A successful Run proves the agent stopped normally, not that the task succeeded. A repeated failure identifies steps worth reviewing, not waste. Append human feedback against the Run and exact event sequence; do not rewrite historical results or feed judgments to the model. Compare accepted, fixture-bound attempts before reporting cost or latency differences. Missing measurements and unreviewed work are not improvements.
 
 [Task storage and recovery](https://github.com/ruhuang2001/meldra/blob/main/engineering/task-records.md) · [Runtime boundaries](https://github.com/ruhuang2001/meldra/blob/main/engineering/architecture.md)
