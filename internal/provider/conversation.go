@@ -26,6 +26,9 @@ func toolFollowUpInput(output []responses.ResponseOutputItemUnion, toolResults r
 		case "function_call":
 			call := item.AsFunctionCall().ToParam()
 			input = append(input, responses.ResponseInputItemUnionParam{OfFunctionCall: &call})
+		case "web_search_call":
+			search := item.AsWebSearchCall().ToParam()
+			input = append(input, responses.ResponseInputItemUnionParam{OfWebSearchCall: &search})
 		default:
 			return nil, fmt.Errorf("cannot replay unsupported response output type %q for custom base URL", item.Type)
 		}

@@ -71,6 +71,7 @@ type Config struct {
 	ContextWindowTokens      int
 	WebFetchBackend          string
 	WebSearchBackend         string
+	WebProxy                 string
 	Model                    string
 	BaseURL                  string
 	AllowInsecureBaseURL     bool
@@ -90,6 +91,8 @@ type Settings struct {
 	ContextWindowTokens      int
 	WebFetchBackend          string
 	WebSearchBackend         string
+	WebProxy                 string
+	WebProxySource           string
 	DeepSeekAPIKey           string
 	Model                    string
 	BaseURL                  string
@@ -106,6 +109,8 @@ type ConfigShow struct {
 	ContextWindowTokens      int    `json:"context_window_tokens"`
 	WebFetchBackend          string `json:"web_fetch_backend"`
 	WebSearchBackend         string `json:"web_search_backend"`
+	WebProxy                 string `json:"web_proxy"`
+	WebProxySource           string `json:"web_proxy_source"`
 	DeepSeekAPIKey           string `json:"deepseek_api_key"`
 	Home                     string `json:"home"`
 	ConfigFile               string `json:"config_file"`
@@ -219,6 +224,7 @@ func LoadSettings(paths ConfigPaths) (Settings, error) {
 		ContextWindowTokens:      config.ContextWindowTokens,
 		WebFetchBackend:          config.WebFetchBackend,
 		WebSearchBackend:         config.WebSearchBackend,
+		WebProxy:                 config.WebProxy,
 		DeepSeekAPIKey:           credentials.DeepSeekAPIKey,
 		Model:                    config.Model,
 		BaseURL:                  config.BaseURL,
@@ -245,6 +251,11 @@ func SaveConfig(paths ConfigPaths, config Config) error {
 	if err := validateWebBackends(config.WebFetchBackend, config.WebSearchBackend); err != nil {
 		return err
 	}
+	proxy, err := parseWebProxy(config.WebProxy)
+	if err != nil {
+		return err
+	}
+	config.WebProxy = proxy
 	if err := validateConfigValue("model", config.Model); err != nil {
 		return err
 	}
@@ -291,6 +302,9 @@ func SaveConfig(paths ConfigPaths, config Config) error {
 	if config.WebSearchBackend != "" {
 		contents += "web.search_backend = " + strconv.Quote(config.WebSearchBackend) + "\n"
 	}
+	if config.WebProxy != "" {
+		contents += "web.proxy = " + strconv.Quote(config.WebProxy) + "\n"
+	}
 	if err := writePrivateFile(paths, paths.ConfigFile, []byte(contents)); err != nil {
 		return fmt.Errorf("write config file: %w", err)
 	}
@@ -336,6 +350,8 @@ func ConfigShowData(paths ConfigPaths, settings Settings) ConfigShow {
 		ContextWindowTokens:      settings.ContextWindowTokens,
 		WebFetchBackend:          settings.WebFetchBackend,
 		WebSearchBackend:         settings.WebSearchBackend,
+		WebProxy:                 settings.WebProxy,
+		WebProxySource:           settings.WebProxySource,
 		DeepSeekAPIKey:           RedactSecret(settings.DeepSeekAPIKey),
 		Home:                     paths.Home,
 		ConfigFile:               paths.ConfigFile,
@@ -351,7 +367,7 @@ func ConfigShowData(paths ConfigPaths, settings Settings) ConfigShow {
 
 func FormatConfigShow(show ConfigShow) string {
 	return fmt.Sprintf(
-		"MELDRA_HOME=%s\nconfig_file=%s\ncredentials_file=%s\nmodel=%s\nbase_url=%s\nallow_insecure_base_url=%t\nmax_provider_response_bytes=%d\nmax_custom_turn_input_bytes=%d\ncompact_keep_messages=%d\ncompact_threshold_percent=%d\nmax_turn_context_bytes=%d\ncontext_window_tokens=%d\nopenai_api_key=%s\nweb.fetch_backend=%s\nweb.search_backend=%s\ndeepseek_api_key=%s\n",
+		"MELDRA_HOME=%s\nconfig_file=%s\ncredentials_file=%s\nmodel=%s\nbase_url=%s\nallow_insecure_base_url=%t\nmax_provider_response_bytes=%d\nmax_custom_turn_input_bytes=%d\ncompact_keep_messages=%d\ncompact_threshold_percent=%d\nmax_turn_context_bytes=%d\ncontext_window_tokens=%d\nopenai_api_key=%s\nweb.fetch_backend=%s\nweb.search_backend=%s\nweb.proxy=%s (%s)\ndeepseek_api_key=%s\n",
 		show.Home,
 		show.ConfigFile,
 		show.CredentialsFile,
@@ -367,6 +383,8 @@ func FormatConfigShow(show ConfigShow) string {
 		show.APIKey,
 		displayValue(show.WebFetchBackend),
 		displayValue(show.WebSearchBackend),
+		displayValue(show.WebProxy),
+		displayValue(show.WebProxySource),
 		show.DeepSeekAPIKey,
 	)
 }
@@ -705,7 +723,7 @@ func parseConfigTOML(contents string) (Config, error) {
 			if err := validateContextWindowTokens(config.ContextWindowTokens); err != nil {
 				return Config{}, fmt.Errorf("line %d: %w", lineNumber+1, err)
 			}
-		case "web.fetch_backend", "web.search_backend":
+		case "web.fetch_backend", "web.search_backend", "web.proxy":
 			if seen[key] {
 				return Config{}, fmt.Errorf("line %d: duplicate %q setting", lineNumber+1, key)
 			}
@@ -714,10 +732,17 @@ func parseConfigTOML(contents string) (Config, error) {
 			if err != nil {
 				return Config{}, fmt.Errorf("line %d: %s: %w", lineNumber+1, key, err)
 			}
-			if key == "web.fetch_backend" {
+			switch key {
+			case "web.fetch_backend":
 				config.WebFetchBackend = value
-			} else {
+			case "web.search_backend":
 				config.WebSearchBackend = value
+			default:
+				proxy, err := parseWebProxy(value)
+				if err != nil {
+					return Config{}, fmt.Errorf("line %d: %w", lineNumber+1, err)
+				}
+				config.WebProxy = proxy
 			}
 		case "model", "base_url":
 			if seen[key] {

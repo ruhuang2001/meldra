@@ -157,8 +157,12 @@ func (s *Store) ReadArtifact(ctx context.Context, ref task.ArtifactRef) ([]byte,
 	if err := rejectSymlinkAncestors(path); err != nil {
 		return nil, err
 	}
-	if err := secureExistingFile(path); err != nil {
+	info, err := inspectPrivateFile(path)
+	if err != nil {
 		return nil, err
+	}
+	if info.Size() != ref.Size {
+		return nil, errors.New("artifact size does not match reference")
 	}
 	f, err := os.Open(path)
 	if err != nil {

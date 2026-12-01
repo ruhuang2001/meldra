@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import select
 import signal
+import socket
 import ssl
 import subprocess
 import threading
@@ -36,6 +37,9 @@ func webLookup(ctx context.Context, host string) ([]netip.Addr,error) {
  if host == "dns-error.example" { return nil,fmt.Errorf("fixture DNS failure") }
  if host == "empty.example" { return nil,nil }
  return []netip.Addr{netip.MustParseAddr("93.184.216.34")},nil
+}
+func webProxyDial(ctx context.Context, network,address string) (net.Conn,error) {
+ d:=net.Dialer{Timeout:time.Second}; return d.DialContext(ctx,network,address)
 }
 func webDial(ctx context.Context, network,address string) (net.Conn,error) {
  fixtureLog("dial "+address)
@@ -138,6 +142,7 @@ class Origin:
     def attach(self, case, hosted=False):
         case.env.update(WEB_FIXTURE_CERT=str(self.cert), WEB_FIXTURE_TLS_PORT=str(self.https.server_port), WEB_FIXTURE_LOG=str(case.directory / 'network.log'), MELDRA_DISABLE_UPDATE_CHECK='1', GORACE='atexit_sleep_ms=0')
         case.env['HTTP_PROXY'] = case.env['HTTPS_PROXY'] = 'http://127.0.0.1:1'
+        case.env['NO_PROXY'] = 'public.example,mixed.example,private.example,rebind.example,dns-error.example,empty.example,api.deepseek.com'
         if hosted:
             case.env['DEEPSEEK_API_KEY'] = KEY
             with (case.state / 'config.toml').open('a') as stream:
@@ -414,6 +419,67 @@ def approval_format(binary, output, origin):
         dump(output / ('approval-escape-' + name + '.json'), {'literal_detail': escaped_details[0], 'escaped_detail': escaped_details[1]})
         assert escaped_details[0] == escaped_details[1], 'durable HTML escaping changes ' + name + ' approval detail'
 
+def proxy_tunnel(binary, output, origin):
+    tunnels = []
+    class Proxy(http.server.ThreadingHTTPServer):
+        daemon_threads = True
+    class ProxyHandler(http.server.BaseHTTPRequestHandler):
+        protocol_version = 'HTTP/1.1'
+        def log_message(self, *_args):
+            pass
+        def do_CONNECT(self):
+            tunnels.append(self.path)
+            port = origin.https.server_port if self.path.endswith(':443') else origin.http.server_port
+            upstream = socket.create_connection(('127.0.0.1', port), timeout=5)
+            self.wfile.write(b'HTTP/1.1 200 Connection Established\r\n\r\n')
+            self.wfile.flush()
+
+            def pump(source, target):
+                try:
+                    while chunk := source.recv(65536):
+                        target.sendall(chunk)
+                except OSError:
+                    pass
+                finally:
+                    try:
+                        target.shutdown(socket.SHUT_WR)
+                    except OSError:
+                        pass
+            upstream_thread = threading.Thread(target=pump, args=(self.connection, upstream), daemon=True)
+            upstream_thread.start()
+            pump(upstream, self.connection)
+            upstream_thread.join(timeout=5)
+            upstream.close()
+    proxy = Proxy(('127.0.0.1', 0), ProxyHandler)
+    threading.Thread(target=proxy.serve_forever, daemon=True).start()
+    try:
+        with Case(binary, output, 'proxy-tunnel', [{'calls': [('web_fetch', {'url': 'https://public.example/html'})]}, {}]) as case:
+            origin.attach(case)
+            del case.env['NO_PROXY']
+            case.env['HTTPS_PROXY'] = 'http://127.0.0.1:' + str(proxy.server_port)
+            case.chat(flags=['--auto-approve'])
+            ledger, records = calls(case)
+            assert ledger[0]['result']['status'] == 'succeeded', ledger
+            assert 'VISIBLE_MARKER' in ledger[0]['result']['output'], ledger
+            assert tunnels == ['public.example:443'], tunnels
+            assert ledger[0]['result']['output'].count('title') > 0, ledger
+            network = (case.directory / 'network.log').read_text() if (case.directory / 'network.log').exists() else ''
+            assert 'lookup public.example' not in network, 'proxied fetch resolved the target locally: ' + network
+            case.complete()
+        with Case(binary, output, 'proxy-unreachable', [{'calls': [('web_fetch', {'url': 'https://public.example/good'})]}, {}]) as case:
+            origin.attach(case)
+            del case.env['NO_PROXY']
+            case.env['HTTPS_PROXY'] = 'http://127.0.0.1:1'
+            case.chat(flags=['--auto-approve'])
+            ledger, records = calls(case)
+            assert ledger[0]['result']['status'] == 'failed', ledger
+            assert 'web proxy connection failed to 127.0.0.1:1' in ledger[0]['result']['error'] and 'proxy is unreachable' in ledger[0]['result']['error'], ledger
+            case.complete()
+    finally:
+        proxy.shutdown()
+        proxy.server_close()
+
+
 def mcp_approval(binary, output, origin):
     for latest in (False, True):
         for accept in (False, True):
@@ -508,7 +574,7 @@ def main():
     report = []
     try:
         fixture = None
-        for name, function in [('fixture-paths', fixture_paths), ('production-security', security), ('builtin', builtin), ('approval-dns-cancellation', approval_and_dns), ('hosted', hosted), ('approval-format', approval_format), ('mcp-approval', mcp_approval)]:
+        for name, function in [('fixture-paths', fixture_paths), ('production-security', security), ('builtin', builtin), ('approval-dns-cancellation', approval_and_dns), ('hosted', hosted), ('approval-format', approval_format), ('proxy-tunnel', proxy_tunnel), ('mcp-approval', mcp_approval)]:
             started = time.monotonic()
             try:
                 if name == 'fixture-paths':

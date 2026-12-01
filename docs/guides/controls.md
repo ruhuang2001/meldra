@@ -7,6 +7,8 @@ A session is one saved conversation. Closing the terminal ends execution; nothin
 keeps working in the background. Pick a conversation up later with `meldra
 resume`.
 
+**Unreleased:** The interactive TUI shows a running timer and the current activity. If a model request fails or a custom endpoint returns an output that cannot be replayed, the failed turn stays in the timeline and you can ask another question in the same session. Completed tool actions are not rolled back. Failures to record execution still stop the agent.
+
 ```sh wrap
 meldra sessions            # list saved conversations
 meldra resume latest       # open the most recent one in this workspace

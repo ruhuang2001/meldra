@@ -434,6 +434,49 @@ func TestTUIPendingApprovalAllowsViewportScrolling(t *testing.T) {
 	model.resolveApproval(false)
 }
 
+func TestTUITimelineFollowsOutputUntilTheUserScrollsBack(t *testing.T) {
+	model := newTUIModel(newTUIController(nil), tuiInitialState{})
+	model.width = 80
+	model.height = 24
+	model.entries = []tuiEntry{{kind: tuiEntryUser, text: "earlier request"}, {kind: tuiEntryAssistant, text: strings.Repeat("earlier answer line\n", 30)}}
+	model.resize()
+	model.applyEvent(UIEvent{Kind: UIEventUserMessage, Text: "first request"})
+	model.addEntry(tuiEntry{kind: tuiEntryTool, name: "read_file", status: "succeeded", detail: strings.Repeat("line of tool output\n", 40)})
+	if model.viewport.YOffset() == 0 {
+		t.Fatal("a new turn did not follow the timeline to its latest entry")
+	}
+	if content := ansi.Strip(model.View().Content); !strings.Contains(content, "line of tool output") {
+		t.Fatal("the newest entry is not visible")
+	}
+	model.handleKey(tea.KeyPressMsg(tea.Key{Code: tea.KeyPgUp}))
+	scrolled := model.viewport.YOffset()
+	if scrolled >= model.viewport.TotalLineCount()-1 {
+		t.Fatalf("page-up did not scroll back: offset %d", scrolled)
+	}
+	beforeFocus := scrolled
+	model.input.Focus()
+	model.handleKey(tea.KeyPressMsg(tea.Key{Code: tea.KeyPgUp}))
+	scrolled = model.viewport.YOffset()
+	if scrolled >= beforeFocus {
+		t.Fatalf("page-up must scroll history while the input is focused: %d, want below %d", scrolled, beforeFocus)
+	}
+	model.input.Blur()
+	model.applyEvent(UIEvent{Kind: UIEventAssistantDelta, Text: strings.Repeat("streamed answer line\n", 20)})
+	model.applyEvent(UIEvent{Kind: UIEventAssistantDone})
+	if got := model.viewport.YOffset(); got != scrolled {
+		t.Fatalf("reviewing earlier output was interrupted: offset %d, want %d", got, scrolled)
+	}
+	model.applyEvent(UIEvent{Kind: UIEventUserMessage, Text: "next request"})
+	if !model.viewport.AtBottom() {
+		t.Fatal("a new request did not bring the latest output back into view")
+	}
+	model.applyEvent(UIEvent{Kind: UIEventAssistantDelta, Text: strings.Repeat("long streamed answer line\n", 60)})
+	model.applyEvent(UIEvent{Kind: UIEventAssistantDone})
+	if !model.viewport.AtBottom() || !strings.Contains(ansi.Strip(model.View().Content), "long streamed answer line") || model.viewport.YOffset() == 0 {
+		t.Fatal("streamed output stopped following the end of the timeline")
+	}
+}
+
 func TestTUIAutoApprovedOperationStaysVisible(t *testing.T) {
 	model := newTUIModel(newTUIController(nil), tuiInitialState{})
 	model.width = 80

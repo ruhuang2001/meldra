@@ -89,6 +89,7 @@ type Agent struct {
 	events                   UIEventSink
 	completeMessages         bool
 	turnEvents               bool
+	interactiveRecovery      bool
 	turnIndex                int64
 	model                    string
 	customProvider           bool
@@ -250,6 +251,18 @@ func (a *Agent) Run(ctx context.Context) (runErr error) {
 			if ctx.Err() != nil && onlyError(err, ctx.Err()) {
 				return nil
 			}
+			if a.interactiveRecovery && ctx.Err() == nil && recoverableModelFailure(err) {
+				a.previousResponseID = ""
+				if a.session != nil {
+					a.session.PreviousResponseID = ""
+					a.session.resumed = true
+				}
+				if a.execution != nil {
+					a.execution.resume = true
+				}
+				a.emit(UIEvent{Kind: UIEventError, Text: "Turn failed: " + err.Error() + "\nYou can send another message. Completed actions were not rolled back."})
+				continue
+			}
 			return err
 		}
 	}
@@ -281,6 +294,25 @@ func onlyError(err error, targets ...error) bool {
 }
 
 var ErrAgentBusy = errors.New("agent already has an active turn")
+
+type modelFailure struct{ error }
+
+func (e modelFailure) Unwrap() error { return e.error }
+
+func recoverableModelFailure(err error) bool {
+	switch e := err.(type) {
+	case modelFailure:
+		return true
+	case interface{ Unwrap() []error }:
+		for _, cause := range e.Unwrap() {
+			if !recoverableModelFailure(cause) {
+				return false
+			}
+		}
+		return len(e.Unwrap()) > 0
+	}
+	return false
+}
 
 func (a *Agent) RunTurn(ctx context.Context, userInput string) (err error) {
 	if !a.turnMu.TryLock() {
@@ -365,11 +397,12 @@ func (a *Agent) RunTurn(ctx context.Context, userInput string) (err error) {
 		if a.session != nil {
 			a.session.Mode, a.session.Permissions, a.session.PolicyGeneration = a.policy.snapshot()
 		}
+		a.execution.config.Budgets = a.requestBudgets()
 		if a.execution.resume && a.hooks != nil && a.hooks.has(hookEventUserPromptSubmit) {
 			resumeTask, err = a.execution.prepareTask(ctx, "")
 			resumeRunID = taskstore.NewID()
 		} else {
-			err = a.execution.startRun(ctx, "")
+			err = a.execution.startRun(ctx, userInput)
 		}
 		if err != nil {
 			return err
@@ -420,7 +453,7 @@ func (a *Agent) RunTurn(ctx context.Context, userInput string) (err error) {
 	}
 	a.turnHookContext = promptHook.additionalContext
 	if a.execution != nil {
-		if err := a.execution.recordRequest(ctx, userInput); err != nil {
+		if err := a.execution.admit(ctx, userInput); err != nil {
 			return err
 		}
 	}
@@ -548,11 +581,6 @@ func (a *Agent) RunTurn(ctx context.Context, userInput string) (err error) {
 		if _, err := refreshSteering(); err != nil {
 			return err
 		}
-		if a.execution != nil {
-			if err := a.execution.event(ctx, "model.requested", "", nil); err != nil {
-				return err
-			}
-		}
 		_, _, responseGeneration := a.policy.snapshot()
 		inferCtx, cancelInference := a.inferenceContext(ctx)
 		result, err := a.runInference(inferCtx, input, previousResponseID)
@@ -565,6 +593,9 @@ func (a *Agent) RunTurn(ctx context.Context, userInput string) (err error) {
 			if saveErr != nil {
 				return saveErr
 			}
+			if a.execution != nil && a.execution.err != nil {
+				return err
+			}
 			if a.hasSteering() && ctx.Err() == nil {
 				continue
 			}
@@ -572,11 +603,6 @@ func (a *Agent) RunTurn(ctx context.Context, userInput string) (err error) {
 				return a.handleInterruption(!partialSaved)
 			}
 			return err
-		}
-		if a.execution != nil && result.Response != nil {
-			if err := a.execution.event(ctx, "model.completed", "", map[string]any{"response_id": result.Response.ID, "input_tokens": result.Response.InputTokens, "output_tokens": result.Response.OutputTokens}); err != nil {
-				return err
-			}
 		}
 		response := result.Response
 		if response != nil {
@@ -595,7 +621,7 @@ func (a *Agent) RunTurn(ctx context.Context, userInput string) (err error) {
 			if _, saveErr := a.persistPartialStream(result.StreamedText); saveErr != nil {
 				return saveErr
 			}
-			return err
+			return modelFailure{err}
 		}
 		assistantText := response.OutputText()
 		if assistantText == "" {
@@ -719,7 +745,7 @@ func (a *Agent) RunTurn(ctx context.Context, userInput string) (err error) {
 		if a.customProvider {
 			followUp, err := provider.FollowUp(response.Output, toolResults)
 			if err != nil {
-				return err
+				return modelFailure{err}
 			}
 			candidate := append(customBaseURLInput, followUp...)
 			bounded, contextBytes, compacted, err := provider.BoundInput(candidate, a.customTurnInputLimit())
@@ -880,7 +906,7 @@ func (a *Agent) executeToolCallsContext(ctx context.Context, output []provider.O
 		var err error
 		if policyErr != nil {
 			if a.execution != nil {
-				if recordErr := a.execution.event(ctx, "tool.policy_denied", tool.Declined, map[string]string{"name": call.Name, "parameters_sha256": digest([]byte(call.Arguments)), "reason": policyErr.Error()}); recordErr != nil {
+				if recordErr := a.execution.event(ctx, "tool.policy_denied", tool.Declined, map[string]string{"name": call.Name, "parameters_sha256": digest([]byte(call.Arguments)), "provider_call_sha256": providerCallHash(call.CallID), "reason": policyErr.Error()}); recordErr != nil {
 					a.toolFailure = recordErr
 					return results
 				}

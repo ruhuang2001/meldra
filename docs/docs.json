@@ -230,6 +230,7 @@
           "guides/modes",
           "guides/project-context",
           "guides/controls",
+          "guides/request-review",
           "guides/commands",
           "guides/context-compaction",
           "guides/slash-commands"

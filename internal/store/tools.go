@@ -168,6 +168,9 @@ func validateResult(result task.Result) error {
 	if len(result.Output) > MaxOutputBytes || len(result.Error) > maxTextBytes || len(result.Artifacts) > 128 || result.DurationMS < 0 {
 		return task.ErrLimit
 	}
+	if result.ApprovalWaitMS != nil && (*result.ApprovalWaitMS < 0 || *result.ApprovalWaitMS > result.DurationMS) {
+		return errors.New("approval wait exceeds tool duration or is negative")
+	}
 	for _, ref := range result.Artifacts {
 		if !validDigest(ref.ID) || ref.ID != ref.SHA256 || len(ref.Name) > 256 || ref.Size < 0 || ref.Size > MaxArtifactBytes {
 			return task.ErrLimit

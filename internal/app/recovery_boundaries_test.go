@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -347,6 +348,44 @@ func TestRecoveryIgnoresUserNamesResemblingWriteTemporaries(t *testing.T) {
 	state, err := w.reconcileFiles(evidence)
 	if err != nil || state != "before" {
 		t.Fatalf("ordinary user paths blocked recovery: %s %v", state, err)
+	}
+}
+
+func TestInteractiveRunSurvivesATransportEOF(t *testing.T) {
+	var events followupEvents
+	requests := 0
+	inputs := []string{"first request", "second request"}
+	agent := NewAgent(inferenceFunc(func(context.Context, provider.Request, provider.Options, provider.Observer) (provider.Result, error) {
+		requests++
+		if requests == 1 {
+			return provider.Result{}, errors.New("unexpected EOF")
+		}
+		return provider.Result{Response: &provider.Response{ID: "response-2", Status: "completed", Text: "recovered"}}, nil
+	}), func() (string, bool) {
+		if len(inputs) == 0 {
+			return "", false
+		}
+		next := inputs[0]
+		inputs = inputs[1:]
+		return next, true
+	}, nil)
+	agent.output = io.Discard
+	agent.events = &events
+	agent.interactiveRecovery = true
+	if err := agent.Run(t.Context()); err != nil {
+		t.Fatalf("a transport failure ended the session: %v", err)
+	}
+	if requests != 2 {
+		t.Fatalf("requests = %d, want the session to accept a second turn", requests)
+	}
+	var failure string
+	for _, event := range events.events {
+		if event.Kind == UIEventError && strings.Contains(event.Text, "unexpected EOF") {
+			failure = event.Text
+		}
+	}
+	if !strings.Contains(failure, "You can send another message") {
+		t.Fatalf("failure notice = %q", failure)
 	}
 }
 

@@ -221,6 +221,14 @@ schema, call count, and referenced call identities. Missing or corrupt evidence
 is an error rather than a silently incomplete call list. These commands remain
 read-only and never call the model or recover a task.
 
+## Request review (unreleased)
+
+`observe` identifies one request by a Run with one `turn.started`. Its step IDs are durable task-local event sequences, not indices into a filtered list. Inspection uses SQLite `mode=ro` and `query_only`, without migrations, execution leases, or recovery. Request history and its diagnostics are read from one transactional snapshot, while the Run row and the summary's task listing are read separately. SQLite may create WAL/shared-memory coordination files in an existing ledger directory; it never authorizes execution. A summary without an existing store does not create one. Legacy sessions without imported records are not inspected or imported; missing request history in imported tasks is flagged.
+
+New Runs snapshot the Meldra version, model/provider, context and command budgets, and approval policy. A declared fixture digest is attached only to the first request in a fresh session. Each model completion stores a count and the first 32 proposed tool names, parameter and provider-call digests. User-visible text accompanying a tool proposal has a bounded preview; reasoning and compaction prompts are not sampled. `tool.started` counts a dispatch, not an admitted external effect. Reuse, rejection, approval, result, and process state are separate evidence. Model timings wrap inference, including threshold compaction and failed calls. The tool split uses time spent at a synchronous approval prompt inside the handler; missing observations, external elicitation, and suspension do not acquire a synthetic duration.
+
+Explicit `request.feedback` events reference an earlier non-feedback step of the same Run and contain a label, bounded evidence, and an optional case digest. An append validates ownership of the target in the same transaction. It does not modify the Run status, the task snapshot, or any original result. Labels are projected at read time and never become recovery instructions. Opt-in reports and content-addressed cases are written atomically under `MELDRA_HOME/observations/` with private permissions. See [the review workflow](../docs/guides/request-review.md).
+
 ## Limits, retention and corruption
 
 - Tool arguments and approval evidence: 1 MiB each.

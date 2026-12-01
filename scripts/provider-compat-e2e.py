@@ -20,6 +20,8 @@ spec.loader.exec_module(cap)
 
 
 def scenario(binary, output, mode):
+    hosted = {'type': 'web_search_call', 'id': 'ws_fixture', 'status': 'completed',
+              'action': {'type': 'search', 'query': 'public fixture', 'sources': [{'type': 'url', 'url': 'https://example.invalid'}]}}
     with cap.Case(binary, output, mode) as case:
         case.server.shutdown()
         case.server.server_close()
@@ -55,8 +57,13 @@ def scenario(binary, output, mode):
                         if turn == 1:
                             items = [{'type': 'function_call', 'id': 'fc_read', 'call_id': 'call_read', 'name': 'read_file',
                                       'arguments': cap.text({'path': 'fixture.txt'}), 'status': 'completed'}]
+                            if mode == 'hosted-search':
+                                items.insert(0, hosted)
                         else:
                             inputs = request['input']
+                            if mode == 'hosted-search':
+                                assert [i for i in inputs if i.get('type') == 'web_search_call'] == [hosted], inputs
+                                assert [i['type'] for i in inputs[-3:]] == ['web_search_call', 'function_call', 'function_call_output'], inputs
                             assert any(item.get('type') == 'function_call' and item.get('call_id') == 'call_read' for item in inputs), inputs
                             assert any(item.get('type') == 'function_call_output' and item.get('call_id') == 'call_read' and 'PROVIDER_FIXTURE' in item['output'] for item in inputs), inputs
                             assert 'Read the fixture' in cap.text(inputs), inputs
@@ -89,7 +96,9 @@ def scenario(binary, output, mode):
         else:
             assert 'COMPAT_COMPLETE' in result.stdout
             assert len(case.requests) == (3 if mode == 'fallback' else 2)
-            case.audit()
+            record, = case.audit()
+            if mode == 'hosted-search':
+                assert [call['name'] for call in record['tool_calls']] == ['read_file']
         assert not case.errors, case.errors
 
 
@@ -100,7 +109,7 @@ def main():
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=False)
     report = {'passed': False, 'scenarios': []}
-    for mode in ('json-stream-response', 'fallback', 'partial-error', 'missing-id'):
+    for mode in ('json-stream-response', 'hosted-search', 'fallback', 'partial-error', 'missing-id'):
         result = {'name': mode, 'passed': False}
         try:
             scenario(args.binary.resolve(), args.output.resolve(), mode)

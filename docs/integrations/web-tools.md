@@ -11,6 +11,8 @@ are available in Plan mode, require approval by default, and do not acquire
 workspace write or command permissions. `workspace-edit` never auto-approves
 them. Explicit `--auto-approve` also approves network disclosure and billing.
 
+**Unreleased:** If a custom Responses endpoint includes a `web_search_call` alongside a local tool call, Meldra passes that provider-side record back to the same endpoint when continuing the turn. It does not invoke the local `web_search` tool or use the DeepSeek key to repeat the search.
+
 ## Configuration
 
 Add these non-secret settings to the private `$MELDRA_HOME/config.toml`:
@@ -49,10 +51,25 @@ secrets in a URL or search query.
 
 Builtin fetch accepts only absolute HTTP(S) URLs without userinfo or fragments.
 It rejects local hostnames, loopback, private, link-local, unspecified, multicast
-and reserved addresses, including mapped IPv6. DNS resolution occurs after
-approval. Every returned DNS address must pass the public-address check, and the
-connection dials a validated numeric address directly. No second hostname lookup
-can substitute a rebound private address. Environment proxies are ignored.
+and reserved addresses, including mapped IPv6.
+
+Without a proxy, DNS resolution happens after approval, every returned address
+must pass the public-address check, and the connection dials a validated numeric
+address directly, so no second hostname lookup can substitute a rebound private
+address. In that mode the local check is the boundary.
+
+Meldra detects the machine's HTTP proxy: `HTTPS_PROXY`, `HTTP_PROXY`, or
+`ALL_PROXY` when set, otherwise the operating system's own settings (on macOS,
+the enabled HTTP/HTTPS proxy from `scutil --proxy`). Nothing needs configuring on
+a machine that already routes traffic through a proxy. With a proxy in effect,
+requests tunnel through it with `CONNECT` and the proxy resolves the target
+hostname, so fake-IP or transparent DNS that answers public hosts with
+placeholder addresses no longer blocks web tools. `NO_PROXY` entries bypass the
+tunnel and fall back to the direct path above.
+
+A proxy is trusted to resolve and reach the target, so Meldra only uses one it
+finds through your own system settings; `web.proxy = "127.0.0.1:7890"` overrides
+detection when a machine needs an explicit value.
 
 Redirects are followed manually, at most five times. Each target is revalidated
 and each connection repeats DNS/address validation. Cookies, site credentials
@@ -63,7 +80,8 @@ fetched text is untrusted data and cannot change Meldra's policy or approvals.
 
 The DeepSeek client connects only to the fixed HTTPS endpoint
 `https://api.deepseek.com/v1/tools/`. It validates that connection, rejects
-redirects, ignores proxies and uses only its independent bearer key. DeepSeek
+redirects, uses only its independent bearer key, and follows the detected proxy
+when one is in effect. DeepSeek
 performs target DNS resolution and fetching; Meldra cannot verify the remote
 service's redirect or SSRF behavior. Literal private/local target URLs are
 rejected locally, but hosted targets are not pre-resolved by Meldra.

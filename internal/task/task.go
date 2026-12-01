@@ -62,6 +62,8 @@ var (
 	ErrArtifactLimit = fmt.Errorf("%w: artifact quota", ErrLimit)
 )
 
+const GoalAwaitingAdmission = "Awaiting an admitted request"
+
 type Task struct {
 	ID                   string    `json:"id"`
 	Goal                 string    `json:"goal"`
@@ -75,13 +77,27 @@ type Task struct {
 }
 
 type Config struct {
-	Model              string `json:"model"`
-	Provider           string `json:"provider"`
-	Workspace          string `json:"workspace"`
-	Mode               string `json:"mode,omitempty"`
-	Permissions        string `json:"permissions,omitempty"`
-	PolicyGeneration   uint64 `json:"policy_generation,omitzero"`
-	ApprovedPlanDigest string `json:"approved_plan_digest,omitempty"`
+	MeldraVersion      string   `json:"meldra_version,omitempty"`
+	Budgets            *Budgets `json:"budgets,omitempty"`
+	FixtureSHA256      string   `json:"fixture_sha256,omitempty"`
+	AutoApprove        *bool    `json:"auto_approve,omitempty"`
+	Model              string   `json:"model"`
+	Provider           string   `json:"provider"`
+	Workspace          string   `json:"workspace"`
+	Mode               string   `json:"mode,omitempty"`
+	Permissions        string   `json:"permissions,omitempty"`
+	PolicyGeneration   uint64   `json:"policy_generation,omitzero"`
+	ApprovedPlanDigest string   `json:"approved_plan_digest,omitempty"`
+}
+
+type Budgets struct {
+	TurnContextBytes        int   `json:"turn_context_bytes"`
+	CustomInputBytes        int   `json:"custom_input_bytes"`
+	ResponseBytes           int64 `json:"response_bytes"`
+	ContextWindowTokens     int   `json:"context_window_tokens"`
+	CompactThresholdPercent int   `json:"compact_threshold_percent"`
+	CompactKeepMessages     int   `json:"compact_keep_messages"`
+	CommandTimeoutSeconds   int   `json:"command_timeout_seconds"`
 }
 
 type Run struct {
@@ -108,6 +124,7 @@ type Result struct {
 	Output          string        `json:"output,omitempty"`
 	ExitCode        *int          `json:"exit_code,omitempty"`
 	DurationMS      int64         `json:"duration_ms,omitzero"`
+	ApprovalWaitMS  *int64        `json:"approval_wait_ms,omitempty"`
 	Truncated       bool          `json:"truncated,omitzero"`
 	Retryable       bool          `json:"retryable,omitzero"`
 	Error           string        `json:"error,omitempty"`

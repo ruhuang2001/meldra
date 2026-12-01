@@ -145,6 +145,8 @@ type tuiAgentStoppedMsg struct {
 	err error
 }
 
+type tuiActivityTick struct{}
+
 type tuiInitialState struct {
 	workspace   string
 	model       string
@@ -448,20 +450,23 @@ type tuiModel struct {
 	hiddenEntries int
 	metrics       UIMetrics
 
-	activeAssistant   int
-	activeTool        int
-	status            string
-	busy              bool
-	modeChangePending bool
-	modeChangeTarget  string
-	submissionPending bool
-	stopped           bool
-	pending           *tuiApprovalMsg
-	mcpPending        *tuiMCPInputMsg
-	correcting        bool
-	referencePicker   *tuiReferencePicker
-	commandCursor     int
-	commandDismissed  string
+	activeAssistant     int
+	activeTool          int
+	follow              bool
+	status              string
+	busy                bool
+	workingSince        time.Time
+	activityTickPending bool
+	modeChangePending   bool
+	modeChangeTarget    string
+	submissionPending   bool
+	stopped             bool
+	pending             *tuiApprovalMsg
+	mcpPending          *tuiMCPInputMsg
+	correcting          bool
+	referencePicker     *tuiReferencePicker
+	commandCursor       int
+	commandDismissed    string
 
 	completedPrefix        string
 	completedPrefixWidth   int
@@ -528,8 +533,24 @@ func (m *tuiModel) Init() tea.Cmd {
 	)
 }
 
-func (m *tuiModel) Update(message tea.Msg) (tea.Model, tea.Cmd) {
+func (m *tuiModel) Update(message tea.Msg) (model tea.Model, cmd tea.Cmd) {
+	defer func() {
+		if !m.busy || m.stopped || m.pending != nil || m.mcpPending != nil {
+			m.workingSince = time.Time{}
+			return
+		}
+		if m.workingSince.IsZero() {
+			m.workingSince = time.Now()
+		}
+		if !m.activityTickPending {
+			m.activityTickPending = true
+			cmd = tea.Batch(cmd, tea.Tick(time.Second, func(time.Time) tea.Msg { return tuiActivityTick{} }))
+		}
+	}()
 	switch msg := message.(type) {
+	case tuiActivityTick:
+		m.activityTickPending = false
+		return m, nil
 	case tea.WindowSizeMsg:
 		m.width = msg.Width
 		m.height = msg.Height
@@ -589,7 +610,6 @@ func (m *tuiModel) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		m.busy = true
 		m.status = "MCP form: enter JSON, decline, or cancel"
 		m.refreshViewport()
-		m.viewport.GotoBottom()
 		return m, m.input.Focus()
 	case tuiMCPInputCancelMsg:
 		if m.mcpPending != nil && m.mcpPending.answer == msg.answer {
@@ -607,7 +627,6 @@ func (m *tuiModel) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		m.status = "Approval required"
 		m.input.Blur()
 		m.refreshViewport()
-		m.viewport.GotoBottom()
 		return m, nil
 	case tuiApprovalCancelMsg:
 		if m.pending != nil && m.pending.answer == msg.answer {
@@ -619,7 +638,6 @@ func (m *tuiModel) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 			kind: tuiEntryNotice,
 			text: "Auto-approved: " + msg.request.Title + "\n" + msg.request.Detail,
 		})
-		m.viewport.GotoBottom()
 		return m, nil
 	case tuiAgentStoppedMsg:
 		m.resolveMCPInput("cancel")
@@ -649,6 +667,7 @@ func (m *tuiModel) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.MouseWheelMsg:
 		var command tea.Cmd
 		m.viewport, command = m.viewport.Update(msg)
+		m.follow = m.viewport.AtBottom()
 		return m, command
 	}
 
@@ -750,9 +769,12 @@ func (m *tuiModel) handleKey(key tea.KeyPressMsg) tea.Cmd {
 		return tea.Quit
 	}
 	if key.String() == "pgup" || key.String() == "pgdown" {
-		var command tea.Cmd
-		m.viewport, command = m.viewport.Update(key)
-		return command
+		return m.scrollViewport(key)
+	}
+	if key.String() == "up" || key.String() == "down" {
+		if len(m.commandMatches()) == 0 && !m.input.Focused() {
+			return m.scrollViewport(key)
+		}
 	}
 
 	if m.mcpPending != nil {
@@ -877,6 +899,7 @@ func (m *tuiModel) applyEvent(event UIEvent) tea.Cmd {
 		}
 	case UIEventUserMessage:
 		m.activeAssistant = -1
+		m.follow = true
 		m.addEntry(tuiEntry{kind: tuiEntryUser, text: event.Text})
 	case UIEventAssistantDelta:
 		m.submissionPending = false
@@ -986,11 +1009,18 @@ func (m *tuiModel) resize() {
 }
 
 func (m *tuiModel) refreshViewport() {
-	wasAtBottom := m.viewport.AtBottom()
+	m.follow = m.follow || m.viewport.AtBottom()
 	m.viewport.SetContent(m.renderViewportTimeline())
-	if wasAtBottom {
+	if m.follow {
 		m.viewport.GotoBottom()
 	}
+}
+
+func (m *tuiModel) scrollViewport(key tea.KeyPressMsg) tea.Cmd {
+	var command tea.Cmd
+	m.viewport, command = m.viewport.Update(key)
+	m.follow = m.viewport.AtBottom()
+	return command
 }
 
 func (m *tuiModel) renderViewportTimeline() string {
@@ -1058,7 +1088,11 @@ func (m *tuiModel) renderEntry(entry *tuiEntry, width int) string {
 	if !entry.active && entry.cached != "" && entry.cachedWidth == width {
 		return entry.cached
 	}
-	rendered := ansi.Hardwrap(m.renderEntryUnwrapped(entry), width, true)
+	unwrapped := m.renderEntryUnwrapped(entry)
+	if entry.kind == tuiEntryTool && entry.status != "" && entry.status != tool.Succeeded {
+		unwrapped = lipgloss.Wrap(unwrapped, width, " -/")
+	}
+	rendered := ansi.Hardwrap(unwrapped, width, true)
 	if !entry.active {
 		entry.cached = rendered
 		entry.cachedWidth = width
@@ -1210,6 +1244,9 @@ func (m *tuiModel) View() tea.View {
 		composer = completion + "\n" + composer
 	}
 	footerText := sanitizeTerminalText(m.status)
+	if !m.workingSince.IsZero() {
+		footerText = fmt.Sprintf("● Working %s · %s", time.Since(m.workingSince).Truncate(time.Second), footerText)
+	}
 	if usage := m.usageText(); usage != "" {
 		footerText += "  " + usage
 	}
@@ -1219,6 +1256,9 @@ func (m *tuiModel) View() tea.View {
 		footerText += "  Shift-Tab mode · Ctrl-F attach file"
 	}
 	footer := tuiDimStyle.Render(footerText)
+	if !m.workingSince.IsZero() {
+		footer = tuiToolStyle.Bold(true).Render(footerText)
+	}
 	content := strings.Join([]string{header, m.viewport.View(), composer, footer}, "\n")
 	view := tea.NewView(content)
 	if (m.pending == nil || m.correcting) && !m.stopped && m.input.Focused() {
@@ -1282,6 +1322,7 @@ func runTUIChat(ctx context.Context, stdin *os.File, stdout *os.File, paths Conf
 	runtime.workspace.SetApprovalFunc(controller.approve)
 	runtime.workspace.SetApprovalPresenter(controller.presentApproval)
 	runtime.agent.events = controller
+	runtime.agent.interactiveRecovery = true
 
 	agentDone := make(chan error, 1)
 	started := false

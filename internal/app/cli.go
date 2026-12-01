@@ -91,6 +91,8 @@ func runCLIContext(ctx context.Context, args []string, stdin io.Reader, stdout i
 			return runTasksCommand(ctx, args[1:], stdout)
 		case "task":
 			return runTaskCommand(ctx, args[1:], stdin, stdout)
+		case "observe":
+			return runObserveCommand(ctx, args[1:], stdout)
 		case "config":
 			return runConfigCommand(args[1:], stdout)
 		case "update":
@@ -212,6 +214,7 @@ func runConfigCommand(args []string, stdout io.Writer) error {
 		if err != nil {
 			return err
 		}
+		settings.WebProxy, settings.WebProxySource, _ = resolveWebProxy(settings.WebProxy)
 		_, err = fmt.Fprint(stdout, FormatConfigShow(ConfigShowData(paths, settings)))
 		return err
 	}
@@ -1119,6 +1122,8 @@ const usageText = `Usage:
                                  Manage local Agent Plugins (v1.0.0).
   meldra hooks [--json]          Validate and list configured lifecycle hooks.
   meldra tasks [--json]           List recorded tasks.
+  meldra observe [summary]        Review requests in this workspace by Meldra version.
+  meldra observe show RUN [--json]  Inspect one request. See observe --help for feedback, export and comparison.
   meldra task show ID [--json]    Inspect task runs, tools, processes, and approvals.
   meldra task events ID --json    Read up to 1000 events; use --after SEQUENCE.
   meldra task resume ID           Explicitly continue an interrupted task.

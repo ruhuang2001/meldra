@@ -72,7 +72,7 @@ func (s *Store) AdmitRequest(ctx context.Context, lease *Lease, event task.Event
 		if err != nil {
 			return err
 		}
-		if t.GoalPending {
+		if t.GoalPending || t.Goal == task.GoalAwaitingAdmission {
 			t.Goal, t.GoalPending = goal, false
 			if err := validateTask(t); err != nil {
 				return err
@@ -225,8 +225,11 @@ func (s *Store) StartRun(ctx context.Context, l *Lease, r task.Run) (task.Run, e
 	if !validID(r.ID) || !validID(r.TaskID) {
 		return r, errors.New("invalid run or task ID")
 	}
-	if len(r.Config.Model) > 4096 || !cleanProvider(r.Config.Provider) || len(r.Executor) > 4096 {
+	if len(r.Config.MeldraVersion) > 256 || len(r.Config.Model) > 4096 || !cleanProvider(r.Config.Provider) || len(r.Executor) > 4096 {
 		return r, task.ErrLimit
+	}
+	if r.Config.FixtureSHA256 != "" && !validDigest(r.Config.FixtureSHA256) {
+		return r, errors.New("invalid evaluation fixture digest")
 	}
 	if r.Config.Mode != "" && r.Config.Mode != "plan" && r.Config.Mode != "build" {
 		return r, fmt.Errorf("invalid run mode")
@@ -393,4 +396,28 @@ func (s *Store) ImportLegacy(ctx context.Context, t task.Task, sourceID, content
 		return s.appendEvent(ctx, tx, task.Event{TaskID: t.ID, Kind: "task.imported", Data: data})
 	})
 	return t, err
+}
+
+func (s *Store) RecordFeedback(ctx context.Context, runID string, f task.Feedback) error {
+	if err := f.Validate(); err != nil {
+		return err
+	}
+	return s.transact(ctx, func(tx *sql.Tx) error {
+		r, err := getRecord[task.Run](ctx, tx, "SELECT record FROM runs WHERE id=?", runID)
+		if err != nil {
+			return err
+		}
+		step, err := getRecord[task.Event](ctx, tx, "SELECT record FROM events WHERE task_id=? AND seq=?", r.TaskID, f.Step)
+		if err != nil {
+			return err
+		}
+		if step.RunID != runID || step.Kind == "request.feedback" {
+			return errors.New("feedback must reference an execution step of this request")
+		}
+		data, err := encode(f)
+		if err != nil {
+			return err
+		}
+		return s.appendEvent(ctx, tx, task.Event{TaskID: r.TaskID, RunID: runID, ToolCallID: step.ToolCallID, Kind: "request.feedback", Data: data})
+	})
 }
