@@ -214,6 +214,7 @@ func runConfigCommand(args []string, stdout io.Writer) error {
 		if err != nil {
 			return err
 		}
+		settings.WebProxy, settings.WebProxySource, _ = resolveWebProxy(settings.WebProxy)
 		_, err = fmt.Fprint(stdout, FormatConfigShow(ConfigShowData(paths, settings)))
 		return err
 	}

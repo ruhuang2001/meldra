@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"mime"
@@ -27,6 +28,9 @@ const deepSeekWebEndpoint = "https://api.deepseek.com/v1/tools/"
 
 type webRuntime struct {
 	fetchBackend, searchBackend, apiKey string
+	proxy                               string
+	proxySource                         string
+	proxyBypass                         []string
 }
 
 func validateWebBackends(fetch, search string) error {
@@ -49,7 +53,8 @@ func (w *Workspace) configureWeb(settings Settings) error {
 	if strings.ContainsAny(settings.DeepSeekAPIKey, "\r\n") {
 		return fmt.Errorf("DEEPSEEK_API_KEY must not contain line breaks")
 	}
-	w.web = webRuntime{fetchBackend: settings.WebFetchBackend, searchBackend: settings.WebSearchBackend, apiKey: settings.DeepSeekAPIKey}
+	proxy, proxySource, proxyBypass := resolveWebProxy(settings.WebProxy)
+	w.web = webRuntime{fetchBackend: settings.WebFetchBackend, searchBackend: settings.WebSearchBackend, apiKey: settings.DeepSeekAPIKey, proxy: proxy, proxySource: proxySource, proxyBypass: proxyBypass}
 	return nil
 }
 
@@ -135,17 +140,24 @@ func publicWebAddress(ip netip.Addr) bool {
 }
 
 func webDialContext(ctx context.Context, network, address string) (net.Conn, error) {
+	return webDialDestination(ctx, network, address, false)
+}
+
+func webDialDestination(ctx context.Context, network, address string, viaProxy bool) (net.Conn, error) {
 	host, port, err := net.SplitHostPort(address)
 	if err != nil {
 		return nil, fmt.Errorf("invalid web destination")
 	}
 	addresses, err := webLookup(ctx, host)
-	if err != nil || len(addresses) == 0 {
-		return nil, fmt.Errorf("web DNS resolution failed")
+	if err != nil {
+		return nil, fmt.Errorf("web DNS resolution failed for %s: %w", host, err)
+	}
+	if len(addresses) == 0 {
+		return nil, fmt.Errorf("web DNS resolution failed for %s: no addresses returned", host)
 	}
 	for _, ip := range addresses {
 		if !publicWebAddress(ip) {
-			return nil, fmt.Errorf("web DNS returned a non-public address")
+			return nil, fmt.Errorf("web DNS for %s resolved to the non-public address %s; local proxy or fake-IP DNS is bypassed by design", host, ip)
 		}
 	}
 	for _, ip := range addresses {
@@ -160,9 +172,23 @@ func webDialContext(ctx context.Context, network, address string) (net.Conn, err
 	return nil, fmt.Errorf("web connection failed")
 }
 
-func newWebClient() (*http.Client, *http.Transport) {
-	transport := &http.Transport{DialContext: webDialContext, TLSClientConfig: webTLSConfig(), Proxy: nil, DisableKeepAlives: true, TLSHandshakeTimeout: 15 * time.Second, ResponseHeaderTimeout: 30 * time.Second, MaxResponseHeaderBytes: 64 << 10}
+func (w *Workspace) newWebClient() (*http.Client, *http.Transport) {
+	transport := &http.Transport{DialContext: w.webDial, TLSClientConfig: webTLSConfig(), Proxy: nil, DisableKeepAlives: true, TLSHandshakeTimeout: 15 * time.Second, ResponseHeaderTimeout: 30 * time.Second, MaxResponseHeaderBytes: 64 << 10}
 	return &http.Client{Transport: transport, Timeout: 60 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, transport
+}
+
+func (w *Workspace) webDial(ctx context.Context, network, address string) (net.Conn, error) {
+	host, port, err := net.SplitHostPort(address)
+	if err != nil {
+		return nil, fmt.Errorf("invalid web destination")
+	}
+	if w.web.proxy == "" || webProxyBypasses(w.web, host, port) {
+		return webDialDestination(ctx, network, net.JoinHostPort(host, port), false)
+	}
+	if proxyHost, _, err := net.SplitHostPort(w.web.proxy); err == nil && strings.EqualFold(proxyHost, host) {
+		return nil, fmt.Errorf("web target must not be the web proxy itself")
+	}
+	return dialWebProxy(ctx, network, w.web.proxy, host, port)
 }
 
 func (w *Workspace) doWebRequest(client *http.Client, request *http.Request) (*http.Response, error) {
@@ -179,9 +205,51 @@ func (w *Workspace) doWebRequest(client *http.Client, request *http.Request) (*h
 		if w.ctx.Err() != nil {
 			return nil, w.ctx.Err()
 		}
+		if detail := webFailureDetail(err); detail != "" {
+			return nil, fmt.Errorf("web request failed: %s%s", detail, webFailureHint(detail))
+		}
 		return nil, fmt.Errorf("web request failed before a complete response was received")
 	}
 	return response, nil
+}
+
+func webFailureHint(detail string) string {
+	switch {
+	case strings.HasPrefix(detail, "web proxy "):
+		return "; the configured proxy is unreachable, so check that it is running and that its address is current"
+	case strings.Contains(detail, "non-public address"):
+		return "; this network's proxy or fake-IP DNS answers public hosts with private addresses, which Meldra refuses by design. Web tools cannot reach the internet on this host: use read_file, search_files, and list_files to work from local evidence, or reconfigure the proxy to expose real addresses"
+	case strings.Contains(detail, "DNS resolution failed"):
+		return "; check the URL and this host's DNS, then retry or work from local files"
+	case strings.Contains(detail, "connection failed"):
+		return "; the host refused or dropped the connection, so retry later or work from local files"
+	}
+	return ""
+}
+
+func webFailureDetail(err error) string {
+	if detail := err.Error(); strings.HasPrefix(detail, "web DNS ") || strings.HasPrefix(detail, "web URL ") || strings.HasPrefix(detail, "web proxy ") {
+		return detail
+	}
+	var urlErr *url.Error
+	if errors.As(err, &urlErr) && urlErr.Err != nil {
+		if detail := webFailureDetail(urlErr.Err); detail != "" {
+			return detail
+		}
+	}
+	var dnsErr *net.DNSError
+	if errors.As(err, &dnsErr) {
+		return "DNS resolution failed for " + dnsErr.Name
+	}
+	var opErr *net.OpError
+	if errors.As(err, &opErr) && opErr.Op == "dial" {
+		address := ""
+		if opErr.Addr != nil {
+			address = opErr.Addr.String()
+		}
+		return "web connection failed to " + address
+	}
+	return ""
 }
 
 func webReadBody(response *http.Response) ([]byte, bool, error) {
@@ -251,7 +319,7 @@ func (w *Workspace) webFetch(input json.RawMessage) (string, error) {
 		body, _ := json.Marshal(args)
 		return w.deepSeekWeb("fetch", body, args.URL)
 	}
-	client, transport := newWebClient()
+	client, transport := w.newWebClient()
 	defer transport.CloseIdleConnections()
 	ctx, cancel := context.WithTimeout(w.ctx, 60*time.Second)
 	defer cancel()
@@ -376,7 +444,7 @@ func (w *Workspace) webSearch(input json.RawMessage) (string, error) {
 }
 
 func (w *Workspace) deepSeekWeb(operation string, body []byte, target string) (string, error) {
-	client, transport := newWebClient()
+	client, transport := w.newWebClient()
 	defer transport.CloseIdleConnections()
 	endpoint := deepSeekWebEndpoint + operation
 	request, err := http.NewRequestWithContext(w.ctx, http.MethodPost, endpoint, bytes.NewReader(body))
