@@ -11,6 +11,8 @@ are available in Plan mode, require approval by default, and do not acquire
 workspace write or command permissions. `workspace-edit` never auto-approves
 them. Explicit `--auto-approve` also approves network disclosure and billing.
 
+**Unreleased:** If a custom Responses endpoint includes a `web_search_call` alongside a local tool call, Meldra passes that provider-side record back to the same endpoint when continuing the turn. It does not invoke the local `web_search` tool or use the DeepSeek key to repeat the search.
+
 ## Configuration
 
 Add these non-secret settings to the private `$MELDRA_HOME/config.toml`:
