@@ -210,13 +210,19 @@ def controls(tmp, builds, report, deadline):
             raise Stop(f'{kind} control failed; evaluation stopped')
 
 
-def batch(args, path):
-    meter = {'requests': 0, 'stop': None}
-    report = {'schema_version': 1, 'started_at': datetime.now(timezone.utc).isoformat(), 'status': 'incomplete',
-              'decision': 'incomplete', 'report_only': True, 'live_model': args.live, 'rounds': ROUNDS, 'holdout': HOLDOUT,
-              'metric': ('success_pct:'+args.target_tool if args.target_tool else 'tool_dispatches'), 'model': 'capability-fixture',
-              'request_limit': args.max_requests or 0, 'seconds_limit': args.seconds, 'meter': meter, 'builds': {}, 'rows': []}
-    save(path, report)
+def initial_report(args):
+    return {'schema_version': 1, 'started_at': datetime.now(timezone.utc).isoformat(), 'status': 'incomplete',
+            'decision': 'incomplete', 'report_only': True, 'live_model': args.live, 'rounds': ROUNDS, 'holdout': HOLDOUT,
+            'metric': ('success_pct:'+args.target_tool if args.target_tool else 'tool_dispatches'), 'model': 'capability-fixture',
+            'request_limit': args.max_requests or 0, 'seconds_limit': args.seconds, 'meter': {'requests': 0, 'stop': None},
+            'builds': {}, 'rows': []}
+
+
+def batch(args, path, report=None):
+    if report is None:
+        report = initial_report(args)
+        save(path, report)
+    meter = report['meter']
     deadline = time.monotonic()+args.seconds
     try:
         revision = run(['git', 'rev-parse', '--verify', 'refs/heads/main^{commit}'], deadline, cwd=args.repo).decode().strip()
@@ -296,9 +302,16 @@ def main():
             print(f"Skipped: today's {previous['status']} report already exists; no new evaluation.\n{path}")
             return 0 if previous['status'] == 'completed' else 2
         else:
-            directory.mkdir()
-            sync_directory(output)
-            report = batch(args, path)
+            report = initial_report(args)
+            staging = Path(tempfile.mkdtemp(dir=output, prefix='.staging-'))
+            try:
+                save(staging/'report.json', report)
+                os.rename(staging, directory)
+                sync_directory(output)
+            except BaseException:
+                shutil.rmtree(staging, ignore_errors=True)
+                raise
+            report = batch(args, path, report)
         print(f"{report['status']}: {report['decision']} — {report.get('reason', 'interrupted')}\n{path}")
         return 0 if report['status'] == 'completed' else 2
 

@@ -35,7 +35,13 @@ def main():
     go = shutil.which('go')
     if not go:
         sys.exit('Go must be installed before scheduling the batch.')
-    files = {name: (scripts/name).read_bytes() for name in ('rsi-nightly.py', 'rsi_cases.py', 'rsi_gate.py', 'rsi_provider.py', 'capability-e2e.py')}
+    names = ('rsi-nightly.py', 'rsi_cases.py', 'rsi_gate.py', 'rsi_provider.py', 'capability-e2e.py')
+    if (scripts.parent/'.git').exists():
+        dirty = subprocess.run(['git', '-C', str(scripts.parent), 'status', '--porcelain', '--',
+                                *(str(Path('scripts')/n) for n in names)], capture_output=True, text=True, check=True).stdout
+        if dirty.strip():
+            sys.exit('Commit or discard local changes to the RSI harness scripts before installing.')
+    files = {name: (scripts/name).read_bytes() for name in names}
     digest = hashlib.sha256(b''.join(files.values())).hexdigest()
     runner = Path.home()/'Library/Application Support/Meldra/RSI'/digest
     runner.mkdir(parents=True, exist_ok=True)
@@ -55,7 +61,11 @@ def main():
                            EnvironmentVariables={'PATH': str(Path(go).parent)+':/usr/bin:/bin:/usr/sbin:/sbin'},
                            StartCalendarInterval={'Hour': 3, 'Minute': 0}, ProcessType='Background',
                            StandardOutPath=str(output/'launch.log'), StandardErrorPath=str(output/'launch.log')), f)
-    subprocess.run(['launchctl', 'bootstrap', f'gui/{os.getuid()}', str(plist)], check=True)
+    try:
+        subprocess.run(['launchctl', 'bootstrap', f'gui/{os.getuid()}', str(plist)], check=True)
+    except (subprocess.CalledProcessError, OSError):
+        plist.unlink(missing_ok=True)
+        raise
     mode = f'live (at most {args.max_requests} requests)' if args.live_profile else 'offline'
     print(f'{label}: 03:00 local time, {mode}, report only. Reports: {output}')
 

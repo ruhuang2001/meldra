@@ -1,9 +1,11 @@
 """Limit billable Responses requests; the Meldra child receives a loopback-only token."""
 from contextlib import contextmanager
+import http.client
 import http.server
 import json
 import os
 import secrets
+import socket
 import stat
 import threading
 import time
@@ -76,24 +78,42 @@ def bounded_provider(base, key, model, limit, deadline, meter, checkpoint, *, ad
                                              headers={'Authorization': 'Bearer '+key, 'Content-Type': 'application/json',
                                                       'Accept': 'text/event-stream, application/json'})
                 if time.monotonic() >= deadline or not admit():
-                    meter['stop'] = 'provider time budget reached before dispatch'
+                    with lock:
+                        meter['stop'] = 'provider time budget reached before dispatch'
                     self.send_error(403)
                     return
+                chunks = bytearray()
                 with upstream.open(req, timeout=max(.1, min(60, deadline-time.monotonic()))) as response:
-                    body = response.read(RESPONSE_BYTES + 1)
-                    if len(body) > RESPONSE_BYTES:
+                    while len(chunks) <= RESPONSE_BYTES:
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0:
+                            raise TimeoutError('provider time budget reached during response')
+                        sock = getattr(getattr(getattr(response, 'fp', None), 'raw', None), '_sock', None)
+                        if isinstance(sock, socket.socket) and sock.fileno() != -1:
+                            sock.settimeout(max(.1, min(60, remaining)))
+                        chunk = response.read(min(65536, RESPONSE_BYTES + 1 - len(chunks)))
+                        if not chunk:
+                            break
+                        chunks.extend(chunk)
+                    if len(chunks) > RESPONSE_BYTES:
                         raise ValueError()
+                    body = bytes(chunks)
                     kind = response.headers.get_content_type()
                 self.send_response(200)
                 self.send_header('Content-Type', kind)
                 self.send_header('Content-Length', str(len(body)))
                 self.end_headers()
                 self.wfile.write(body)
-            except (OSError, ValueError, KeyError, TypeError):
-                meter['stop'] = 'provider or transport failure; automatic retry disabled'
-                self.send_error(400)
+            except (OSError, ValueError, KeyError, TypeError, http.client.HTTPException):
+                with lock:
+                    meter['stop'] = 'provider or transport failure; automatic retry disabled'
+                try:
+                    self.send_error(400)
+                except OSError:
+                    pass
 
     with http.server.ThreadingHTTPServer(('127.0.0.1', 0), Handler) as server:
+        server.daemon_threads = False
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:

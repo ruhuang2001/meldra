@@ -3,10 +3,13 @@ import fcntl
 import http.client
 import json
 from pathlib import Path
+import runpy
 import subprocess
 import sys
 import tempfile
+import threading
 import time
+import types
 import unittest
 from unittest.mock import MagicMock, patch
 from urllib.parse import urlsplit
@@ -14,6 +17,7 @@ from urllib.parse import urlsplit
 from rsi_cases import CASES, HOLDOUT, prepare
 from rsi_experiment import Stop, assess_discovery, nightly, sha, verdict
 from rsi_gate import ROUNDS, judge
+import rsi_gym_runner as gym_runner
 from rsi_provider import OUTPUT_TOKENS, bounded_provider, provider_settings
 from rsi_swe_gym import MISSING_IMAGES, select_batch
 
@@ -189,7 +193,7 @@ class NightlyTest(unittest.TestCase):
     def test_live_request_ceiling_is_checked_before_forwarding(self):
         upstream = MagicMock()
         response = upstream.open.return_value.__enter__.return_value
-        response.read.return_value = b'{}'
+        response.read.side_effect = [b'{}', b'']
         response.headers.get_content_type.return_value = 'application/json'
         meter = dict(requests=0, stop=None)
         reserved = []
@@ -231,6 +235,291 @@ class NightlyTest(unittest.TestCase):
             self.assertEqual(json.loads(before)['meter']['requests'], 0)
             self.assertEqual(invoke().returncode, 2)
             self.assertEqual(report.read_bytes(), before)
+
+    def test_provider_stops_on_http_exception_joins_inflight_and_enforces_read_deadline(self):
+        def post(env):
+            url = urlsplit(env['OPENAI_BASE_URL'])
+            conn = http.client.HTTPConnection(url.hostname, url.port, timeout=3)
+            try:
+                conn.request('POST', '/v1/responses', json.dumps({'model': 'fixture'}),
+                             {'Authorization': 'Bearer '+env['OPENAI_API_KEY']})
+                return conn.getresponse().status
+            finally:
+                conn.close()
+
+        upstream = MagicMock()
+        upstream.open.side_effect = http.client.IncompleteRead(b'partial')
+        meter = dict(requests=0, stop=None)
+        with patch('rsi_provider.urllib.request.build_opener', return_value=upstream), bounded_provider(
+                'https://fixture.invalid/v1', 'upstream-test-key', 'fixture', 5, time.monotonic()+10, meter, lambda: None) as env:
+            self.assertEqual(post(env), 400)
+            self.assertIsNotNone(meter['stop'])
+            self.assertEqual(post(env), 403)
+        self.assertEqual(upstream.open.call_count, 1)
+
+        slow_upstream = MagicMock()
+        slow_res = slow_upstream.open.return_value.__enter__.return_value
+        slow_res.headers.get_content_type.return_value = 'application/json'
+        def slow_read(_n):
+            time.sleep(0.15)
+            return b'x'
+        slow_res.read.side_effect = slow_read
+        meter = dict(requests=0, stop=None)
+        with patch('rsi_provider.urllib.request.build_opener', return_value=slow_upstream), bounded_provider(
+                'https://fixture.invalid/v1', 'upstream-test-key', 'fixture', 5, time.monotonic()+0.1, meter, lambda: None) as env:
+            self.assertEqual(post(env), 400)
+            self.assertIsNotNone(meter['stop'])
+
+        started = threading.Event()
+        finished = threading.Event()
+        join_upstream = MagicMock()
+        join_res = join_upstream.open.return_value.__enter__.return_value
+        join_res.headers.get_content_type.return_value = 'application/json'
+        join_res.read.side_effect = [b'{}', b'']
+        def blocking_open(*_args, **_kwargs):
+            started.set()
+            time.sleep(0.15)
+            finished.set()
+            return join_upstream.open.return_value
+        join_upstream.open.side_effect = blocking_open
+        meter = dict(requests=0, stop=None)
+        client_done = []
+        with patch('rsi_provider.urllib.request.build_opener', return_value=join_upstream), bounded_provider(
+                'https://fixture.invalid/v1', 'upstream-test-key', 'fixture', 5, time.monotonic()+10, meter, lambda: None) as env:
+            t = threading.Thread(target=lambda: client_done.append(post(env)))
+            t.start()
+            self.assertTrue(started.wait(2))
+        self.assertTrue(finished.is_set())
+        t.join(timeout=2)
+        self.assertEqual(client_done, [200])
+
+    def test_gym_score_classifies_broken_patches_without_wedging_pending_grade(self):
+        class FakeResolved:
+            FULL = types.SimpleNamespace(value='RESOLVED_FULL')
+
+        constants = types.ModuleType('swebench.harness.constants')
+        constants.MAP_REPO_VERSION_TO_SPECS = {'demo/repo': {'1.0': {'eval_commands': []}}}
+        parsers = types.ModuleType('swebench.harness.log_parsers')
+        parsed_states = {}
+        parsers.MAP_REPO_TO_PARSER = {'demo/repo': lambda _log: dict(parsed_states)}
+        test_spec = types.ModuleType('swebench.harness.test_spec')
+        test_spec.make_test_command = lambda _task: 'pytest tests/test_a.py'
+        grading = types.ModuleType('swebench.harness.grading')
+        grading.ResolvedStatus = FakeResolved
+        def fake_report(states, task):
+            return {k: dict(success=[t for t in task[k] if states.get(t) == 'PASSED'],
+                            failure=[t for t in task[k] if states.get(t) == 'FAILED'])
+                    for k in ('FAIL_TO_PASS', 'PASS_TO_PASS')}
+        grading.get_eval_tests_report = fake_report
+        grading.get_resolution_status = lambda r: 'RESOLVED_FULL' if (
+            len(r['FAIL_TO_PASS']['success']) == 1 and not r['FAIL_TO_PASS']['failure'] and not r['PASS_TO_PASS']['failure']) else 'RESOLVED_NO'
+        fake_modules = {
+            'swebench': types.ModuleType('swebench'),
+            'swebench.harness': types.ModuleType('swebench.harness'),
+            'swebench.harness.constants': constants,
+            'swebench.harness.log_parsers': parsers,
+            'swebench.harness.test_spec': test_spec,
+            'swebench.harness.grading': grading,
+        }
+        task = dict(instance_id='demo__repo-1', repo='demo/repo', version='1.0', base_commit='a'*40,
+                    problem_statement='Issue', test_patch='diff --git a/t.py b/t.py\n',
+                    FAIL_TO_PASS=['test_fix'], PASS_TO_PASS=['test_keep'])
+
+        def ok(stdout=b'', rc=0):
+            return subprocess.CompletedProcess(['docker'], rc, stdout, b'')
+
+        def run_score(handler, deadline=None):
+            ctx = MagicMock()
+            ctx.__enter__.return_value = 'fixture-c'
+            ctx.__exit__.return_value = False
+            with patch.dict(sys.modules, fake_modules), patch.object(gym_runner, 'container', return_value=ctx), \
+                    patch.object(gym_runner, 'docker', side_effect=handler):
+                return gym_runner.score(task, b'diff --git a/src.py b/src.py\n', 'fixture-img', deadline or time.monotonic()+60)
+
+        def syntax_error_docker(*args, **_kwargs):
+            if 'diff' in args and '--name-only' in args:
+                return ok(b'src.py\0')
+            if 'bash' in args:
+                return ok(rc=2)
+            if 'test' in args and '/tmp/tests_started' in args:
+                return ok(rc=0)
+            return ok()
+
+        parsed_states.clear()
+        self.assertEqual(run_score(syntax_error_docker), 'unresolved')
+
+        def native_rebuild_fail(*args, **_kwargs):
+            if 'diff' in args and '--name-only' in args:
+                return ok(b'ext.pyx\0')
+            if 'bash' in args and any('pip install' in str(a) for a in args):
+                return ok(rc=1)
+            if 'bash' in args:
+                raise AssertionError('tests must not run after failed rebuild')
+            return ok()
+
+        self.assertEqual(run_score(native_rebuild_fail), 'invalid_patch')
+
+        def test_patch_conflict_from_candidate(*args, **_kwargs):
+            if 'diff' in args and '--name-only' in args:
+                return ok(b'src.py\0')
+            if 'apply' in args and '--index' not in args and '--check' not in args:
+                return ok(rc=1)
+            if 'apply' in args and '--check' in args:
+                return ok(rc=0)
+            return ok()
+
+        self.assertEqual(run_score(test_patch_conflict_from_candidate), 'invalid_patch')
+
+        def corrupt_test_patch(*args, **_kwargs):
+            if 'diff' in args and '--name-only' in args:
+                return ok(b'src.py\0')
+            if 'apply' in args and '--index' not in args:
+                return ok(rc=1)
+            return ok()
+
+        with self.assertRaisesRegex(gym_runner.GymError, 'independent test patch'):
+            run_score(corrupt_test_patch)
+
+        def exit_zero_missing_tests(*args, **_kwargs):
+            if 'diff' in args and '--name-only' in args:
+                return ok(b'src.py\0')
+            return ok(rc=0)
+
+        parsed_states.clear()
+        with self.assertRaisesRegex(gym_runner.GymError, 'missing expected test outcomes'):
+            run_score(exit_zero_missing_tests)
+
+        def setup_failed_before_tests(*args, **_kwargs):
+            if 'diff' in args and '--name-only' in args:
+                return ok(b'src.py\0')
+            if 'bash' in args:
+                return ok(rc=1)
+            if 'test' in args and '/tmp/tests_started' in args:
+                return ok(rc=1)
+            return ok()
+
+        with self.assertRaisesRegex(gym_runner.GymError, 'test setup failed'):
+            run_score(setup_failed_before_tests)
+
+        def command_missing(*args, **_kwargs):
+            if 'diff' in args and '--name-only' in args:
+                return ok(b'src.py\0')
+            if 'bash' in args:
+                return ok(rc=127)
+            return ok()
+
+        with self.assertRaisesRegex(gym_runner.GymError, 'exit 127'):
+            run_score(command_missing)
+
+        def test_hang(*args, **_kwargs):
+            if 'diff' in args and '--name-only' in args:
+                return ok(b'src.py\0')
+            if 'bash' in args:
+                raise gym_runner.GymTimeout('timed out')
+            if 'test' in args and '/tmp/tests_started' in args:
+                return ok(rc=0)
+            return ok()
+
+        self.assertEqual(run_score(test_hang, deadline=time.monotonic()+60), 'unresolved')
+        with self.assertRaises(gym_runner.GymTimeout):
+            run_score(test_hang, deadline=time.monotonic()-1)
+
+        tasks = [dict(task, instance_id='demo__repo-'+str(n)) for n in range(20)]
+        manifest = dict(tasks=[{k: t[k] for k in ('instance_id', 'repo', 'base_commit')} for t in tasks],
+                        images=dict.fromkeys([t['instance_id'] for t in tasks], 'fixture-img'))
+        state = dict(base='base', head='cand', evaluation=dict(swe_gym=manifest), originals=[], day='2031-03-01')
+        ctx = MagicMock()
+        ctx.__enter__.return_value = 'fixture-c'
+        ctx.__exit__.return_value = False
+        with tempfile.TemporaryDirectory() as d, patch.dict(sys.modules, fake_modules), \
+                patch.dict(nightly, archive_source=MagicMock(), build=MagicMock()), \
+                patch.object(gym_runner, 'container', return_value=ctx), \
+                patch.object(gym_runner, 'docker', side_effect=syntax_error_docker), \
+                patch.object(gym_runner, 'generate', side_effect=lambda t, *_: (b'diff --git a/src.py b/src.py\n',
+                             dict(agent_completed=True, tools={}, patch_sha256=sha(b'diff --git a/src.py b/src.py\n')))):
+            root = Path(d)
+            status, failures, _ = assess_discovery(root, root, state, tasks, {}, time.monotonic()+60, lambda: None)
+            self.assertEqual(status, 'repair')
+            self.assertEqual(len(failures), 20)
+            saved = json.loads((root/'cand-gym.json').read_bytes())
+            self.assertEqual(saved['status'], 'completed')
+            self.assertNotIn('pending_grade', saved)
+            self.assertEqual(saved['outcomes'], {'unresolved': 40})
+
+    def test_gym_generate_handles_malformed_events_oversized_patch_and_cleanup_timeout(self):
+        with patch.object(gym_runner, 'docker', return_value=subprocess.CompletedProcess(['docker'], 0, b'', b'')), \
+                patch.object(gym_runner.subprocess, 'run', side_effect=subprocess.TimeoutExpired(['docker'], 30)):
+            with gym_runner.container('fixture-img', time.monotonic()+60) as name:
+                self.assertTrue(name.startswith('meldra-rsi-'))
+
+        task = dict(instance_id='demo__repo-1', repo='demo/repo', base_commit='a'*40, problem_statement='Fix')
+        ctx = MagicMock()
+        ctx.__enter__.return_value = 'fixture-c'
+        ctx.__exit__.return_value = False
+        bridge_ctx = MagicMock()
+        bridge_ctx.__enter__.return_value = None
+        bridge_ctx.__exit__.return_value = False
+
+        def make_docker(agent_rc, events_bytes, patch_bytes):
+            seen_diff = []
+            def handler(*args, **_kwargs):
+                if 'setup' in args:
+                    return subprocess.CompletedProcess(['docker'], 0, b'b'*40 + b'\n', b'')
+                if 'run' in args:
+                    return subprocess.CompletedProcess(['docker'], agent_rc, b'', b'')
+                if '/tmp/events' in args:
+                    return subprocess.CompletedProcess(['docker'], 0, events_bytes, b'')
+                if 'diff' in args:
+                    seen_diff.append(' '.join(str(a) for a in args))
+                    return subprocess.CompletedProcess(['docker'], 0, patch_bytes, b'')
+                return subprocess.CompletedProcess(['docker'], 0, b'', b'')
+            return handler, seen_diff
+
+        handler, _ = make_docker(1, b'{"kind":"truncated', b'')
+        with patch.object(gym_runner, 'container', return_value=ctx), patch.object(gym_runner, 'bridge', return_value=bridge_ctx), \
+                patch.object(gym_runner, 'docker', side_effect=handler):
+            _, row = gym_runner.generate(task, Path('/bin/true'), 'fixture-img', {'OPENAI_MODEL': 'm'}, time.monotonic()+60)
+            self.assertFalse(row['agent_completed'])
+
+        handler, _ = make_docker(0, b'{"kind":"truncated', b'')
+        with patch.object(gym_runner, 'container', return_value=ctx), patch.object(gym_runner, 'bridge', return_value=bridge_ctx), \
+                patch.object(gym_runner, 'docker', side_effect=handler):
+            with self.assertRaisesRegex(gym_runner.GymError, 'malformed event stream'):
+                gym_runner.generate(task, Path('/bin/true'), 'fixture-img', {'OPENAI_MODEL': 'm'}, time.monotonic()+60)
+
+        handler, seen = make_docker(0, b'{"kind":"session_end","data":{"status":"succeeded"}}\n', b'x'*(gym_runner.PATCH_LIMIT+1))
+        with patch.object(gym_runner, 'container', return_value=ctx), patch.object(gym_runner, 'bridge', return_value=bridge_ctx), \
+                patch.object(gym_runner, 'docker', side_effect=handler):
+            with self.assertRaisesRegex(gym_runner.GymError, 'patch limit exceeded'):
+                gym_runner.generate(task, Path('/bin/true'), 'fixture-img', {'OPENAI_MODEL': 'm'}, time.monotonic()+60)
+        self.assertTrue(any('>/tmp/patch' in s and '| head' not in s for s in seen))
+
+    def test_installer_cleans_plist_on_bootstrap_failure_and_rejects_dirty_harness(self):
+        installer = runpy.run_path(str(Path(__file__).with_name('install-rsi-nightly.py')))
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)/'home'
+            home.mkdir()
+            def fake_run(cmd, **kwargs):
+                if cmd[0] == 'git':
+                    return subprocess.CompletedProcess(cmd, 0, '', '')
+                raise subprocess.CalledProcessError(1, cmd)
+            with patch.object(sys, 'platform', 'darwin'), patch.object(sys, 'argv', ['install-rsi-nightly.py']), \
+                    patch.object(Path, 'home', return_value=home), patch('shutil.which', return_value='/usr/local/bin/go'), \
+                    patch('subprocess.run', side_effect=fake_run):
+                with self.assertRaises(subprocess.CalledProcessError):
+                    installer['main']()
+            self.assertFalse((home/'Library/LaunchAgents/io.meldra.rsi-nightly.plist').exists())
+
+            def dirty_git(cmd, **kwargs):
+                if cmd[0] == 'git':
+                    return subprocess.CompletedProcess(cmd, 0, ' M scripts/rsi-nightly.py\n', '')
+                raise AssertionError('launchctl must not run for dirty harness')
+            with patch.object(sys, 'platform', 'darwin'), patch.object(sys, 'argv', ['install-rsi-nightly.py']), \
+                    patch.object(Path, 'home', return_value=home), patch('shutil.which', return_value='/usr/local/bin/go'), \
+                    patch('subprocess.run', side_effect=dirty_git):
+                with self.assertRaisesRegex(SystemExit, 'Commit or discard'):
+                    installer['main']()
+            self.assertFalse((home/'Library/LaunchAgents/io.meldra.rsi-nightly.plist').exists())
 
 
 if __name__ == '__main__':
