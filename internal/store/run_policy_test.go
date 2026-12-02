@@ -20,6 +20,7 @@ func TestRunPolicyValidationRejectsMalformedMetadataWithoutMutation(t *testing.T
 		{Mode: "PLAN"},
 		{Mode: "unsafe"},
 		{Permissions: "allow-all"},
+		{ProviderAPI: "anthropic"},
 		{ApprovedPlanDigest: "short"},
 		{ApprovedPlanDigest: strings.Repeat("z", 64)},
 	} {
@@ -35,7 +36,7 @@ func TestRunPolicyValidationRejectsMalformedMetadataWithoutMutation(t *testing.T
 	if err != nil || len(after) != len(before) {
 		t.Fatalf("malformed policy changed events: before=%d after=%d err=%v", len(before), len(after), err)
 	}
-	config := task.Config{Mode: "plan", Permissions: "workspace-edit", PolicyGeneration: 12, ApprovedPlanDigest: strings.Repeat("a", 64)}
+	config := task.Config{Mode: "plan", Permissions: "workspace-edit", ProviderAPI: "chat-completions", PolicyGeneration: 12, ApprovedPlanDigest: strings.Repeat("a", 64)}
 	started, err := f.s.StartRun(t.Context(), f.l, task.Run{TaskID: f.task.ID, Config: config})
 	if err != nil {
 		t.Fatal(err)
@@ -44,7 +45,7 @@ func TestRunPolicyValidationRejectsMalformedMetadataWithoutMutation(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	if loaded.Config.Mode != config.Mode || loaded.Config.Permissions != config.Permissions || loaded.Config.PolicyGeneration != config.PolicyGeneration || loaded.Config.ApprovedPlanDigest != config.ApprovedPlanDigest {
+	if loaded.Config.Mode != config.Mode || loaded.Config.Permissions != config.Permissions || loaded.Config.ProviderAPI != config.ProviderAPI || loaded.Config.PolicyGeneration != config.PolicyGeneration || loaded.Config.ApprovedPlanDigest != config.ApprovedPlanDigest {
 		t.Fatalf("policy metadata round trip=%+v", loaded.Config)
 	}
 }

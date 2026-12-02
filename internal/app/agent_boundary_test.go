@@ -18,6 +18,9 @@ import (
 
 type inferenceFunc func(context.Context, provider.Request, provider.Options, provider.Observer) (provider.Result, error)
 
+func (inferenceFunc) Protocol() provider.Protocol    { return provider.ProtocolResponses }
+func (inferenceFunc) SupportsPreviousResponse() bool { return true }
+
 func (f inferenceFunc) Infer(ctx context.Context, request provider.Request, options provider.Options, observer provider.Observer) (provider.Result, error) {
 	return f(ctx, request, options, observer)
 }

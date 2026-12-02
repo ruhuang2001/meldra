@@ -1,0 +1,4 @@
+model = "your-loaded-model"
+base_url = "http://127.0.0.1:8080/v1"
+provider_api = "chat-completions"
+allow_insecure_base_url = true

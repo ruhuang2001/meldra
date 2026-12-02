@@ -231,6 +231,9 @@ func (s *Store) StartRun(ctx context.Context, l *Lease, r task.Run) (task.Run, e
 	if r.Config.FixtureSHA256 != "" && !validDigest(r.Config.FixtureSHA256) {
 		return r, errors.New("invalid evaluation fixture digest")
 	}
+	if r.Config.ProviderAPI != "" && r.Config.ProviderAPI != "responses" && r.Config.ProviderAPI != "chat-completions" {
+		return r, errors.New("invalid run provider API")
+	}
 	if r.Config.Mode != "" && r.Config.Mode != "plan" && r.Config.Mode != "build" {
 		return r, fmt.Errorf("invalid run mode")
 	}

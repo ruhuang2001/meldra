@@ -68,7 +68,7 @@ func (a *Agent) validateInference(purpose string, result *inferenceResult) error
 			return errors.New("custom-provider tool response requires a stable response ID")
 		}
 		var err error
-		result.replay, err = provider.FollowUp(r.Output, nil)
+		result.replay, err = a.protocol.FollowUp(r.Output, nil)
 		return err
 	}
 	return nil

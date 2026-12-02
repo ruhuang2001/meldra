@@ -47,6 +47,20 @@ def dump(path, value):
     write(path, json.dumps(value, indent=2, ensure_ascii=False) + '\n')
 
 
+def native_responses_overlay(directory, probe):
+    source_path = ROOT / 'internal/provider/capabilities.go'
+    source = source_path.read_text()
+    classification = 'customEndpoint: isCustomBaseURL(connection.BaseURL)'
+    assert source.count(classification) == 1
+    native = source.replace(classification, 'customEndpoint: false').replace('import (', 'import (\n"os"', 1)
+    native += f'\nfunc init() {{ if os.Getenv("MELDRA_E2E_FIXTURE_PROBE") == "{probe}" {{ fmt.Println("meldra-e2e-overlay:{probe}"); os.Exit(0) }} }}\n'
+    path = write(directory / 'native_capabilities.go', native)
+    subprocess.run(['gofmt', '-w', str(path)], check=True)
+    overlay = directory / 'native-overlay.json'
+    dump(overlay, {'Replace': {str(source_path): str(path)}})
+    return overlay, hashlib.sha256(source.encode()).hexdigest()
+
+
 def text(value):
     return json.dumps(value, ensure_ascii=False)
 

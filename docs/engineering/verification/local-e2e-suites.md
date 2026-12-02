@@ -12,7 +12,7 @@ model's judgment.
 | --- | --- |
 | Web fetch and search | `scripts/web-e2e.py` |
 | Stream JSON and approval resume | `scripts/capability-e2e.py --stream-json --only stream-json` |
-| Custom Responses providers | `scripts/provider-compat-e2e.py` |
+| Responses and Chat Completions providers | `scripts/provider-compat-e2e.py` |
 | MCP and skills | `scripts/mcp-check.py`, `scripts/skills-e2e.py` |
 | Interactive MCP flows | `scripts/mcp-auth-interaction-e2e.py` |
 | Store capacity and recovery | `go test -race ./internal/store` |
@@ -52,6 +52,8 @@ is `scripts/fixtures/stream-json-v1.json`; see the
 
 `make check` exercises custom Responses SSE/JSON handling, tool replay, limits,
 errors, and cancellation through Go regressions and a real-binary loopback E2E.
+**Unreleased:** the same suite checks Chat Completions streams, JSON replies,
+pre-output fallback, partial output persistence and rejection of unsafe tool batches.
 Run `python3 scripts/provider-compat-e2e.py --binary dist/meldra --output /tmp/meldra-provider-check`
 for the dedicated compatibility scenarios and retained wire/ledger evidence.
 

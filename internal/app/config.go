@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/joho/godotenv"
+	"meldra/internal/provider"
 )
 
 const (
@@ -21,6 +22,7 @@ const (
 	configFileName        = "config.toml"
 	credentialsFileName   = "credentials.env"
 
+	ProviderAPIEnv           = "MELDRA_PROVIDER_API"
 	ProviderResponseLimitEnv = "MELDRA_MAX_PROVIDER_RESPONSE_BYTES"
 	CustomTurnInputLimitEnv  = "MELDRA_MAX_CUSTOM_TURN_INPUT_BYTES"
 	CompactKeepMessagesEnv   = "MELDRA_COMPACT_KEEP_MESSAGES"
@@ -42,6 +44,7 @@ const defaultConfigTemplate = `# Meldra configuration.
 #
 # model = "gpt-5.6-luna"
 # base_url = "https://api.openai.com/v1"
+# provider_api = "responses"
 # allow_insecure_base_url = false
 # max_provider_response_bytes = 33554432
 # max_custom_turn_input_bytes = 4194304
@@ -74,6 +77,7 @@ type Config struct {
 	WebProxy                 string
 	Model                    string
 	BaseURL                  string
+	ProviderAPI              string
 	AllowInsecureBaseURL     bool
 	MaxProviderResponseBytes int64
 	MaxCustomTurnInputBytes  int64
@@ -96,6 +100,7 @@ type Settings struct {
 	DeepSeekAPIKey           string
 	Model                    string
 	BaseURL                  string
+	ProviderAPI              string
 	AllowInsecureBaseURL     bool
 	APIKey                   string
 	MaxProviderResponseBytes int64
@@ -117,6 +122,7 @@ type ConfigShow struct {
 	CredentialsFile          string `json:"credentials_file"`
 	Model                    string `json:"model"`
 	BaseURL                  string `json:"base_url"`
+	ProviderAPI              string `json:"provider_api"`
 	AllowInsecureBaseURL     bool   `json:"allow_insecure_base_url"`
 	MaxProviderResponseBytes int64  `json:"max_provider_response_bytes"`
 	MaxCustomTurnInputBytes  int64  `json:"max_custom_turn_input_bytes"`
@@ -228,6 +234,7 @@ func LoadSettings(paths ConfigPaths) (Settings, error) {
 		DeepSeekAPIKey:           credentials.DeepSeekAPIKey,
 		Model:                    config.Model,
 		BaseURL:                  config.BaseURL,
+		ProviderAPI:              config.ProviderAPI,
 		AllowInsecureBaseURL:     config.AllowInsecureBaseURL,
 		APIKey:                   credentials.OpenAIAPIKey,
 		MaxProviderResponseBytes: config.MaxProviderResponseBytes,
@@ -267,6 +274,9 @@ func SaveConfig(paths ConfigPaths, config Config) error {
 			return err
 		}
 	}
+	if _, err := provider.ParseProtocol(config.ProviderAPI); err != nil {
+		return err
+	}
 	if err := validateProviderResponseLimit(config.MaxProviderResponseBytes); err != nil {
 		return err
 	}
@@ -286,6 +296,9 @@ func SaveConfig(paths ConfigPaths, config Config) error {
 	}
 	if config.BaseURL != "" {
 		contents += "base_url = " + strconv.Quote(config.BaseURL) + "\n"
+	}
+	if config.ProviderAPI != "" {
+		contents += "provider_api = " + strconv.Quote(config.ProviderAPI) + "\n"
 	}
 	if config.AllowInsecureBaseURL {
 		contents += "allow_insecure_base_url = true\n"
@@ -358,6 +371,7 @@ func ConfigShowData(paths ConfigPaths, settings Settings) ConfigShow {
 		CredentialsFile:          paths.CredentialsFile,
 		Model:                    settings.Model,
 		BaseURL:                  settings.BaseURL,
+		ProviderAPI:              settings.ProviderAPI,
 		AllowInsecureBaseURL:     settings.AllowInsecureBaseURL,
 		MaxProviderResponseBytes: settings.MaxProviderResponseBytes,
 		MaxCustomTurnInputBytes:  settings.MaxCustomTurnInputBytes,
@@ -367,12 +381,13 @@ func ConfigShowData(paths ConfigPaths, settings Settings) ConfigShow {
 
 func FormatConfigShow(show ConfigShow) string {
 	return fmt.Sprintf(
-		"MELDRA_HOME=%s\nconfig_file=%s\ncredentials_file=%s\nmodel=%s\nbase_url=%s\nallow_insecure_base_url=%t\nmax_provider_response_bytes=%d\nmax_custom_turn_input_bytes=%d\ncompact_keep_messages=%d\ncompact_threshold_percent=%d\nmax_turn_context_bytes=%d\ncontext_window_tokens=%d\nopenai_api_key=%s\nweb.fetch_backend=%s\nweb.search_backend=%s\nweb.proxy=%s (%s)\ndeepseek_api_key=%s\n",
+		"MELDRA_HOME=%s\nconfig_file=%s\ncredentials_file=%s\nmodel=%s\nbase_url=%s\nprovider_api=%s\nallow_insecure_base_url=%t\nmax_provider_response_bytes=%d\nmax_custom_turn_input_bytes=%d\ncompact_keep_messages=%d\ncompact_threshold_percent=%d\nmax_turn_context_bytes=%d\ncontext_window_tokens=%d\nopenai_api_key=%s\nweb.fetch_backend=%s\nweb.search_backend=%s\nweb.proxy=%s (%s)\ndeepseek_api_key=%s\n",
 		show.Home,
 		show.ConfigFile,
 		show.CredentialsFile,
 		displayValue(show.Model),
 		displayValue(show.BaseURL),
+		displayValue(show.ProviderAPI),
 		show.AllowInsecureBaseURL,
 		show.MaxProviderResponseBytes,
 		show.MaxCustomTurnInputBytes,
@@ -744,7 +759,7 @@ func parseConfigTOML(contents string) (Config, error) {
 				}
 				config.WebProxy = proxy
 			}
-		case "model", "base_url":
+		case "model", "base_url", "provider_api":
 			if seen[key] {
 				return Config{}, fmt.Errorf("line %d: duplicate %q setting", lineNumber+1, key)
 			}
@@ -756,10 +771,16 @@ func parseConfigTOML(contents string) (Config, error) {
 			if err := validateConfigValue(key, value); err != nil {
 				return Config{}, fmt.Errorf("line %d: %w", lineNumber+1, err)
 			}
-			if key == "model" {
+			switch key {
+			case "model":
 				config.Model = value
-			} else {
+			case "base_url":
 				config.BaseURL = value
+			case "provider_api":
+				if _, err := provider.ParseProtocol(value); err != nil {
+					return Config{}, fmt.Errorf("line %d: %w", lineNumber+1, err)
+				}
+				config.ProviderAPI = value
 			}
 		case "allow_insecure_base_url":
 			if seen[key] {

@@ -51,8 +51,9 @@ meldra config
 
 <Note>
 Using a local model server? See [Providers](./reference/providers.md) for the
-Responses endpoint requirement, loopback HTTP rules, and a private-home setup
-that keeps a local model separate from your main configuration.
+loopback HTTP rules and a setup that keeps it separate from your main configuration.
+**Unreleased:** for a tool-capable Chat Completions server, set
+`provider_api = "chat-completions"` in `config.toml`. Otherwise Meldra uses Responses.
 </Note>
 
 ## 3. Start a session

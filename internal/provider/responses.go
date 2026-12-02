@@ -54,6 +54,8 @@ type Result struct {
 
 type Inference interface {
 	Infer(context.Context, Request, Options, Observer) (Result, error)
+	Protocol() Protocol
+	SupportsPreviousResponse() bool
 }
 type Tool struct {
 	Name        string
@@ -86,24 +88,17 @@ type Client struct {
 	sdk               *openai.Client
 	CreateResponse    func(context.Context, responses.ResponseNewParams) (*responses.Response, error)
 	CreateStream      func(context.Context, responses.ResponseNewParams) Stream
+	customEndpoint    bool
 	streamUnsupported bool
 }
 
-type Connection struct {
-	APIKey  string
-	BaseURL string
-}
-
-func Connect(connection Connection) *Client {
-	client := openai.NewClient(option.WithAPIKey(connection.APIKey), option.WithBaseURL(connection.BaseURL))
-	return New(&client)
-}
-
-func New(client *openai.Client) *Client      { return &Client{sdk: client} }
-func (c *Client) StreamingUnsupported() bool { return c.streamUnsupported }
+func New(client *openai.Client) *Client          { return &Client{sdk: client} }
+func (c *Client) StreamingUnsupported() bool     { return c.streamUnsupported }
+func (c *Client) SupportsPreviousResponse() bool { return !c.customEndpoint }
+func (c *Client) Protocol() Protocol             { return ProtocolResponses }
 
 func (c *Client) Infer(ctx context.Context, request Request, options Options, observer Observer) (Result, error) {
-	params := responses.ResponseNewParams{Model: request.Model, Instructions: openai.String(request.Instructions), Input: request.Input.value}
+	params := responses.ResponseNewParams{Model: request.Model, Instructions: openai.String(request.Instructions), Input: request.Input.responsesInput()}
 	if request.MaxOutputTokens > 0 {
 		params.MaxOutputTokens = openai.Int(request.MaxOutputTokens)
 	}
@@ -116,7 +111,7 @@ func (c *Client) Infer(ctx context.Context, request Request, options Options, ob
 		}})
 	}
 
-	a := invocation{client: c, customProvider: options.CustomProvider, streamIdleTimeout: options.IdleTimeout,
+	a := invocation{client: c, customProvider: c.customEndpoint || options.CustomProvider, streamIdleTimeout: options.IdleTimeout,
 		maxProviderResponseBytes: options.MaxResponseBytes, createResponse: c.CreateResponse, createStream: c.CreateStream, observer: observer}
 	if c.sdk != nil {
 		a.createResponse = func(ctx context.Context, params responses.ResponseNewParams) (*responses.Response, error) {
@@ -168,16 +163,16 @@ type IdleTimeoutError struct {
 }
 
 func (e *IdleTimeoutError) Error() string {
-	return fmt.Sprintf("response stream was idle for %s without a terminal event; the API gateway did not finish the response. Retry, or use a gateway with Responses streaming support", e.Timeout)
+	return fmt.Sprintf("response stream was idle for %s without a terminal event; the API gateway did not finish the response. Retry, or check the gateway's streaming support", e.Timeout)
 }
 
 type responseStreamCloser struct {
 	mu             sync.Mutex
-	stream         responseStream
+	stream         io.Closer
 	closeRequested bool
 }
 
-func (c *responseStreamCloser) set(stream responseStream) {
+func (c *responseStreamCloser) set(stream io.Closer) {
 	c.mu.Lock()
 	c.stream = stream
 	shouldClose := c.closeRequested
@@ -717,57 +712,59 @@ func (r *providerResponseLimitReadCloser) Read(buffer []byte) (int, error) {
 }
 
 func normalizeNonSSEStreamingResponseWithLimit(limit int64) option.Middleware {
-	return func(request *http.Request, next option.MiddlewareNext) (*http.Response, error) {
-		return normalizeNonSSEStreamingResponseForLimit(request, next, limit)
-	}
+	return normalizeJSONStream(limit, func(raw []byte) io.Reader {
+		return io.MultiReader(
+			strings.NewReader("event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":"),
+			&jsonCompactReader{source: bytes.NewReader(raw)},
+			strings.NewReader("}\n\n"),
+		)
+	})
 }
 
-func normalizeNonSSEStreamingResponseForLimit(request *http.Request, next option.MiddlewareNext, limit int64) (*http.Response, error) {
-	response, err := next(request)
-	if err != nil || response == nil || response.Body == nil || response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices || strings.HasPrefix(strings.ToLower(response.Header.Get("Content-Type")), "text/event-stream") {
-		return response, err
-	}
-	if response.ContentLength > limit {
-		_ = response.Body.Close()
-		return response, &ResponseLimitError{Limit: limit}
-	}
+func normalizeJSONStream(limit int64, convert func([]byte) io.Reader) option.Middleware {
+	return func(request *http.Request, next option.MiddlewareNext) (*http.Response, error) {
+		response, err := next(request)
+		if err != nil || response == nil || response.Body == nil || response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices || strings.HasPrefix(strings.ToLower(response.Header.Get("Content-Type")), "text/event-stream") {
+			return response, err
+		}
+		if response.ContentLength > limit {
+			_ = response.Body.Close()
+			return response, &ResponseLimitError{Limit: limit}
+		}
 
-	prefixLimit := int64(defaultProviderResponsePrefixBytes)
-	if limit < prefixLimit {
-		prefixLimit = limit
-	}
-	isJSON, restoredBody, inspectErr := responseBodyStartsWithJSONWithLimit(response.Body, prefixLimit)
-	if inspectErr != nil {
-		_ = response.Body.Close()
-		return response, inspectErr
-	}
-	response.Body = restoredBody
-	if !isJSON {
+		prefixLimit := int64(defaultProviderResponsePrefixBytes)
+		if limit < prefixLimit {
+			prefixLimit = limit
+		}
+		isJSON, restoredBody, inspectErr := responseBodyStartsWithJSONWithLimit(response.Body, prefixLimit)
+		if inspectErr != nil {
+			_ = response.Body.Close()
+			return response, inspectErr
+		}
+		response.Body = restoredBody
+		if !isJSON {
+			return response, nil
+		}
+
+		responseBody, readErr := readProviderResponse(response.Body, limit)
+		closeErr := response.Body.Close()
+		if readErr != nil {
+			return response, readErr
+		}
+		if closeErr != nil {
+			return response, closeErr
+		}
+
+		trimmed := bytes.TrimSpace(responseBody)
+		if len(trimmed) == 0 || trimmed[0] != '{' || !json.Valid(trimmed) {
+			response.Body = io.NopCloser(bytes.NewReader(responseBody))
+			return response, nil
+		}
+		response.Body = io.NopCloser(convert(trimmed))
+		response.Header.Set("Content-Type", "text/event-stream")
+		response.ContentLength = -1
 		return response, nil
 	}
-
-	responseBody, readErr := readProviderResponse(response.Body, limit)
-	closeErr := response.Body.Close()
-	if readErr != nil {
-		return response, readErr
-	}
-	if closeErr != nil {
-		return response, closeErr
-	}
-
-	trimmed := bytes.TrimSpace(responseBody)
-	if len(trimmed) == 0 || trimmed[0] != '{' || !json.Valid(trimmed) {
-		response.Body = io.NopCloser(bytes.NewReader(responseBody))
-		return response, nil
-	}
-	response.Body = io.NopCloser(io.MultiReader(
-		strings.NewReader("event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":"),
-		&jsonCompactReader{source: bytes.NewReader(trimmed)},
-		strings.NewReader("}\n\n"),
-	))
-	response.Header.Set("Content-Type", "text/event-stream")
-	response.ContentLength = -1
-	return response, nil
 }
 
 func readProviderResponse(body io.Reader, limit int64) ([]byte, error) {

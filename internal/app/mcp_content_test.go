@@ -81,7 +81,10 @@ func TestMCPImageResultsThroughAgent(t *testing.T) {
 				fmt.Fprint(w, "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"wire-check\",\"status\":\"completed\",\"output\":[]}}\n\n")
 			}))
 			defer endpoint.Close()
-			adapter := provider.Connect(provider.Connection{APIKey: "test", BaseURL: endpoint.URL})
+			adapter, err := provider.Connect(provider.Connection{APIKey: "test", BaseURL: endpoint.URL})
+			if err != nil {
+				t.Fatal(err)
+			}
 			requests := 0
 			a.backend = inferenceFunc(func(ctx context.Context, request provider.Request, _ provider.Options, _ provider.Observer) (provider.Result, error) {
 				requests++

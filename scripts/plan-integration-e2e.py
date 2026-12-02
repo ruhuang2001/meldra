@@ -4,8 +4,6 @@ import argparse
 import hashlib
 import importlib.util
 import json
-import re
-import subprocess
 from pathlib import Path
 import time
 import traceback
@@ -122,18 +120,10 @@ def web_approval(binary, output, origin):
 
 def native_binary(output):
     output = output.resolve()
-    source = (ROOT / 'internal/app/agent.go').read_text()
-    pattern = r'func isCustomBaseURL\(baseURL string\) bool \{.*?\n\}'
-    replacement, count = re.subn(pattern, 'func isCustomBaseURL(baseURL string) bool { return false }', source, count=1, flags=re.S)
-    assert count == 1
-    replacement += '\nfunc init() { if os.Getenv("MELDRA_E2E_FIXTURE_PROBE") == "native" { fmt.Println("meldra-e2e-overlay:native"); os.Exit(0) } }\n'
-    path = write(output / 'native_agent_fixture.go', replacement)
-    subprocess.run(['gofmt', '-w', str(path)], check=True)
-    overlay = output / 'native-overlay.json'
-    dump(overlay, {'Replace': {str(ROOT / 'internal/app/agent.go'): str(path)}})
+    overlay, source_sha = cap.native_responses_overlay(output, 'native')
     binary = output / 'meldra-native-fixture'
     web.build_fixture(output, overlay, binary, 'native')
-    dump(output / 'native-fixture-provenance.json', {'binary_sha256': hashlib.sha256(binary.read_bytes()).hexdigest(), 'source_sha256': hashlib.sha256(source.encode()).hexdigest(), 'overlay': str(overlay), 'boundary': 'Only app isCustomBaseURL classification forced false. Provider transport and Responses implementation unchanged; configured endpoint is loopback.'})
+    dump(output / 'native-fixture-provenance.json', {'binary_sha256': hashlib.sha256(binary.read_bytes()).hexdigest(), 'source_sha256': source_sha, 'overlay': str(overlay), 'boundary': 'Only endpoint classification is forced native. Responses transport unchanged; configured endpoint is loopback.'})
     return binary
 
 

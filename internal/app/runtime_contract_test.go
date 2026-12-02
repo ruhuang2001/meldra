@@ -313,11 +313,18 @@ func TestCustomCallReplayUsesResponseIdentity(t *testing.T) {
 	effects := 0
 	a.registry, _ = tool.New([]ToolDefinition{{Name: "count", Function: func(context.Context, json.RawMessage) (string, error) { effects++; return "done", nil }}})
 	call := []provider.OutputItem{{Type: "function_call", CallID: "call_0", Name: "count", Arguments: `{}`}}
-	for _, response := range []string{"response-1", "response-2", "response-2"} {
+	for _, round := range []struct {
+		protocol provider.Protocol
+		response string
+	}{
+		{provider.ProtocolResponses, "response-1"}, {provider.ProtocolResponses, "response-2"}, {provider.ProtocolResponses, "response-2"},
+		{provider.ProtocolChatCompletions, "response-2"}, {provider.ProtocolChatCompletions, "response-2"},
+	} {
+		a.protocol = round.protocol
 		if err := a.execution.begin(t.Context(), "count"); err != nil {
 			t.Fatal(err)
 		}
-		a.executeToolCallsContext(t.Context(), call, response)
+		a.executeToolCallsContext(t.Context(), call, round.response)
 		if a.execution.err != nil {
 			t.Fatal(a.execution.err)
 		}
@@ -326,7 +333,7 @@ func TestCustomCallReplayUsesResponseIdentity(t *testing.T) {
 		}
 	}
 	calls, err := openTaskDB(t, paths).ToolCalls(t.Context(), a.session.ID)
-	if err != nil || len(calls) != 2 || effects != 2 {
+	if err != nil || len(calls) != 3 || effects != 3 {
 		t.Fatalf("calls=%d effects=%d err=%v", len(calls), effects, err)
 	}
 }

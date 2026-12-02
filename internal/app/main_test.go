@@ -152,18 +152,6 @@ func TestModelNameCanBeConfigured(t *testing.T) {
 	}
 }
 
-func TestUsesCustomBaseURL(t *testing.T) {
-	for _, baseURL := range []string{"", defaultBaseURL, defaultBaseURL + "/"} {
-		if isCustomBaseURL(baseURL) {
-			t.Errorf("isCustomBaseURL(%q) = true", baseURL)
-		}
-	}
-
-	if !isCustomBaseURL("https://provider.example/v1") {
-		t.Error("isCustomBaseURL() = false for compatible provider URL")
-	}
-}
-
 func TestAgentRequestUsesInstanceModelInsteadOfEnvironment(t *testing.T) {
 	t.Setenv("OPENAI_MODEL", "environment-model")
 	var requestedModel string

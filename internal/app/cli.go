@@ -771,7 +771,10 @@ func newChatRuntime(
 		session.hasSavedRevision = false
 	}
 	store = newTaskSessionStore(paths)
-	backend := provider.Connect(provider.Connection{APIKey: settings.APIKey, BaseURL: settings.BaseURL})
+	backend, err := provider.Connect(provider.Connection{APIKey: settings.APIKey, BaseURL: settings.BaseURL, Protocol: provider.Protocol(settings.ProviderAPI)})
+	if err != nil {
+		return nil, err
+	}
 	tools := workspace.ToolDefinitions()
 	tools = append(tools, workspace.projectContext.ContextTool())
 	tools = append(tools, workspace.ProcessToolDefinitions()...)
@@ -838,7 +841,6 @@ func newChatRuntime(
 		settings.ContextWindowTokens = session.ModelContextWindow
 	}
 	agent.model = settings.Model
-	agent.customProvider = isCustomBaseURL(settings.BaseURL)
 	agent.maxProviderResponseBytes = settings.MaxProviderResponseBytes
 	agent.maxCustomTurnInputBytes = int(settings.MaxCustomTurnInputBytes)
 	agent.compactKeepMessages = settings.CompactKeepMessages
@@ -854,7 +856,7 @@ func newChatRuntime(
 		workspace:  workspace,
 		session:    session,
 		resume:     options.Resume != "",
-		config:     task.Config{Model: settings.Model, Provider: providerIdentity(settings.BaseURL), Workspace: workspace.root},
+		config:     task.Config{Model: settings.Model, Provider: providerIdentity(settings.BaseURL), ProviderAPI: string(backend.Protocol()), Workspace: workspace.root},
 		hooks:      hooks,
 		hookStatus: func(text string) { agent.emit(UIEvent{Kind: UIEventStatus, Text: text}) },
 		hookNotify: func(text string) { agent.emitNotice(text) },
@@ -1030,6 +1032,11 @@ func effectiveSettings(settings Settings) (Settings, error) {
 	if err := validateProviderBaseURL(settings.BaseURL, settings.AllowInsecureBaseURL); err != nil {
 		return Settings{}, err
 	}
+	protocol, err := provider.ParseProtocol(settings.ProviderAPI)
+	if err != nil {
+		return Settings{}, err
+	}
+	settings.ProviderAPI = string(protocol)
 	if err := validateCompactionConfig(settings.CompactKeepMessages, settings.CompactThresholdPercent, settings.MaxTurnContextBytes); err != nil {
 		return Settings{}, err
 	}
@@ -1051,6 +1058,9 @@ func overlayEnvironment(settings Settings) (Settings, error) {
 	}
 	if value := strings.TrimSpace(os.Getenv("OPENAI_BASE_URL")); value != "" {
 		settings.BaseURL = value
+	}
+	if value := strings.TrimSpace(os.Getenv(ProviderAPIEnv)); value != "" {
+		settings.ProviderAPI = value
 	}
 	if value := strings.TrimSpace(os.Getenv(ProviderResponseLimitEnv)); value != "" {
 		limit, err := strconv.ParseInt(value, 10, 64)
@@ -1156,6 +1166,8 @@ Configuration:
   Meldra reads ~/.meldra/config.toml and ~/.meldra/credentials.env by default.
   Set MELDRA_HOME to use another configuration directory. OPENAI_* environment
   variables override file values. Meldra never automatically loads a project's .env.
+  Set provider_api in config.toml or MELDRA_PROVIDER_API to responses (default)
+  or chat-completions. The base URL is the API root, not the endpoint path.
   A resumed session's /model choice and saved token window override global settings;
   config show reports global configuration, not a saved session's effective model.
 `

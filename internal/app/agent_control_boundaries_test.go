@@ -207,7 +207,7 @@ func TestSteeringUpdatesCustomProviderContextMetrics(t *testing.T) {
 					metrics = *event.Metrics
 				}
 			})
-			_, expectedSize, _, err := provider.BoundInput(provider.UserItems(goal+"\nUser correction:\n"+correction+"\n"), a.customTurnInputLimit())
+			_, expectedSize, _, err := provider.ProtocolResponses.BoundInput(provider.UserItems(goal+"\nUser correction:\n"+correction+"\n"), a.customTurnInputLimit())
 			if err != nil {
 				t.Fatal(err)
 			}

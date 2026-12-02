@@ -23,7 +23,7 @@ import (
 
 const (
 	defaultModel                         = "gpt-5.6-luna"
-	defaultBaseURL                       = "https://api.openai.com/v1"
+	defaultBaseURL                       = provider.DefaultBaseURL
 	defaultMaxCustomTurnInputBytes       = 4 << 20
 	maximumCustomTurnInputBytes          = 64 << 20
 	defaultProviderResponseBytes   int64 = 32 << 20
@@ -54,7 +54,12 @@ func objectSchema(properties map[string]any, required []string) map[string]any {
 
 func NewAgent(backend provider.Inference, getUserMessage func() (string, bool), tools []ToolDefinition) *Agent {
 	policy, _ := newRuntimePolicy(ModeBuild, PermissionInteractive)
-	return &Agent{policy: policy, getUserMessage: getUserMessage, tools: slices.Clone(tools), output: os.Stdout, model: defaultModel, backend: backend, compactKeepMessages: defaultCompactKeepMessages, compactThresholdPercent: defaultCompactThresholdPercent, maxTurnContextBytes: defaultMaxTurnContextBytes}
+	agent := &Agent{policy: policy, getUserMessage: getUserMessage, tools: slices.Clone(tools), output: os.Stdout, model: defaultModel, backend: backend, compactKeepMessages: defaultCompactKeepMessages, compactThresholdPercent: defaultCompactThresholdPercent, maxTurnContextBytes: defaultMaxTurnContextBytes}
+	if backend != nil {
+		agent.customProvider = !backend.SupportsPreviousResponse()
+		agent.protocol = backend.Protocol()
+	}
+	return agent
 }
 
 type Agent struct {
@@ -93,6 +98,7 @@ type Agent struct {
 	turnIndex                int64
 	model                    string
 	customProvider           bool
+	protocol                 provider.Protocol
 	streamIdleTimeout        time.Duration
 	maxProviderResponseBytes int64
 	maxCustomTurnInputBytes  int
@@ -541,7 +547,7 @@ func (a *Agent) RunTurn(ctx context.Context, userInput string) (err error) {
 	stopHookActive := false
 	metrics := UIMetrics{}
 	if a.customProvider {
-		bounded, contextBytes, _, err := provider.BoundInput(customBaseURLInput, a.customTurnInputLimit())
+		bounded, contextBytes, _, err := a.protocol.BoundInput(customBaseURLInput, a.customTurnInputLimit())
 		if err != nil {
 			return fmt.Errorf("initial custom-provider context: %w", err)
 		}
@@ -566,7 +572,7 @@ func (a *Agent) RunTurn(ctx context.Context, userInput string) (err error) {
 			return false, err
 		}
 		if a.customProvider {
-			bounded, contextBytes, _, err := provider.BoundInput(customBaseURLInput, a.customTurnInputLimit())
+			bounded, contextBytes, _, err := a.protocol.BoundInput(customBaseURLInput, a.customTurnInputLimit())
 			if err != nil {
 				return false, fmt.Errorf("steering custom-provider context: %w", err)
 			}
@@ -622,6 +628,9 @@ func (a *Agent) RunTurn(ctx context.Context, userInput string) (err error) {
 		assistantText := result.text
 		requestedCalls := countToolCalls(response.Output)
 		previousResponseID = response.ID
+		if a.protocol == provider.ProtocolChatCompletions {
+			previousResponseID = ""
+		}
 
 		if result.StreamedTextShown {
 			a.finishAssistantStream()
@@ -649,7 +658,7 @@ func (a *Agent) RunTurn(ctx context.Context, userInput string) (err error) {
 				}
 			}
 			if a.session != nil {
-				a.session.PreviousResponseID = response.ID
+				a.session.PreviousResponseID = previousResponseID
 				if err := a.store.Save(a.session); err != nil {
 					return err
 				}
@@ -683,7 +692,7 @@ func (a *Agent) RunTurn(ctx context.Context, userInput string) (err error) {
 					if a.customProvider {
 						candidate := append(slices.Clone(customBaseURLInput), provider.MessageItems("assistant", assistantText)...)
 						candidate = append(candidate, provider.UserItems(continuation)...)
-						bounded, contextBytes, compacted, err := provider.BoundInput(candidate, a.customTurnInputLimit())
+						bounded, contextBytes, compacted, err := a.protocol.BoundInput(candidate, a.customTurnInputLimit())
 						if err != nil {
 							message := fmt.Sprintf("Stop hook validation paused at the %d-byte custom-provider context limit. Increase max_custom_turn_input_bytes before resuming with \"continue\".\n\n%s", a.customTurnInputLimit(), continuation)
 							if err := a.pauseTurn(message); err != nil {
@@ -718,7 +727,7 @@ func (a *Agent) RunTurn(ctx context.Context, userInput string) (err error) {
 		if a.customProvider {
 			candidate := append(customBaseURLInput, result.replay...)
 			candidate = append(candidate, toolResults...)
-			bounded, contextBytes, compacted, err := provider.BoundInput(candidate, a.customTurnInputLimit())
+			bounded, contextBytes, compacted, err := a.protocol.BoundInput(candidate, a.customTurnInputLimit())
 			if err != nil {
 				message := fmt.Sprintf("This turn reached the custom-provider context limit of %d bytes after older tool outputs were compacted. Workspace state and session context were saved; send \"continue\" to proceed.", a.customTurnInputLimit())
 				if err := a.pauseTurn(message); err != nil {
@@ -820,11 +829,6 @@ func (a *Agent) modelName() string {
 	return defaultModel
 }
 
-func isCustomBaseURL(baseURL string) bool {
-	baseURL = strings.TrimRight(strings.TrimSpace(baseURL), "/")
-	return baseURL != "" && !strings.EqualFold(baseURL, strings.TrimRight(defaultBaseURL, "/"))
-}
-
 func (a *Agent) executeToolCalls(output []provider.OutputItem) provider.Items {
 	return a.executeToolCallsContext(context.Background(), output)
 }
@@ -838,9 +842,13 @@ func (a *Agent) executeToolCallsContext(ctx context.Context, output []provider.O
 			if len(responseIDs) > 0 && responseIDs[0] != "" {
 				identity = responseIDs[0]
 			}
-			a.execution.replayScope = digest([]byte(a.execution.config.Provider + "\x00" + a.modelName() + "\x00" + identity))
+			source := a.execution.config.Provider
+			if a.protocol == provider.ProtocolChatCompletions {
+				source += "\x00" + string(a.protocol)
+			}
+			a.execution.replayScope = digest([]byte(source + "\x00" + a.modelName() + "\x00" + identity))
 			endpoint, parseErr := url.Parse(a.execution.config.Provider)
-			if parseErr == nil {
+			if parseErr == nil && a.protocol != provider.ProtocolChatCompletions {
 				a.execution.legacyProvider = endpoint.Scheme + "://" + endpoint.Host
 				a.execution.legacyReplayScope = digest([]byte(a.execution.legacyProvider + "\x00" + a.modelName() + "\x00" + identity))
 			}

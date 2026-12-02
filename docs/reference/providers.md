@@ -1,15 +1,18 @@
 ---
 title: "Providers"
-description: "Point Meldra at OpenAI or another endpoint that implements the Responses API, including local model servers."
+description: "Choose a model API and connect Meldra to OpenAI, a compatible remote provider, or a local model server."
 ---
 
+Meldra uses `POST /v1/responses` by default. Existing configurations need no changes.
 
-Meldra supports a configurable Responses endpoint.
-The examples below describe the current source; they do not certify a particular
-model or server release. The endpoint must implement `POST /v1/responses`,
-including function calls and function-call outputs. A server advertising only
-`/v1/chat/completions` is insufficient. There is no Chat Completions or Anthropic
-Messages adapter in this version.
+**Unreleased — Chat Completions:** If your endpoint serves `POST /v1/chat/completions`,
+set `provider_api = "chat-completions"` in `config.toml`. To try it for one run,
+set `MELDRA_PROVIDER_API=chat-completions` instead. `base_url` is the API root
+(usually ending in `/v1`), **not** the full request URL. Meldra doesn't auto-detect
+the protocol or switch APIs on error. `meldra config show` prints the selection.
+
+Choose a model and endpoint that support function tools and their results;
+a text-only chat endpoint is not enough. Anthropic Messages is not supported.
 
 ## Configure a local endpoint
 
@@ -22,6 +25,9 @@ model = "your-loaded-model"
 base_url = "http://127.0.0.1:8080/v1"
 allow_insecure_base_url = true
 ```
+
+For a Chat Completions server, add `provider_api = "chat-completions"` to the
+example above, or start with the [Chat Completions template](https://github.com/ruhuang2001/meldra/blob/main/config/examples/local-chat-completions.toml).
 
 Set `OPENAI_API_KEY` in that home's private `credentials.env`. Meldra requires a
 nonempty key; for an unauthenticated loopback server only, use an explicit dummy
@@ -59,15 +65,13 @@ host. Use a provider you trust. Remote endpoints must use HTTPS.
 
 | Server | Typical base URL | Required check |
 | --- | --- | --- |
-| LM Studio | `http://127.0.0.1:1234/v1` | Load a tool-capable model and enable the local Responses server. |
-| Ollama | `http://127.0.0.1:11434/v1` | Check the installed version's Responses and function-tool support. |
-| vLLM | `http://127.0.0.1:8000/v1` | Confirm Responses support and the model-specific tool parser/template. |
-| llama.cpp | `http://127.0.0.1:8080/v1` | Confirm the installed server actually provides Responses; Chat Completions alone does not work. |
+| LM Studio | `http://127.0.0.1:1234/v1` | Load a tool-capable model and enable the matching local API. |
+| Ollama | `http://127.0.0.1:11434/v1` | Check the installed version's API and function-tool support. |
+| vLLM | `http://127.0.0.1:8000/v1` | Confirm the API and model-specific tool parser/template. |
+| llama.cpp | `http://127.0.0.1:8080/v1` | Match the API to the installed server and check the model's tool-call template. |
 
-Ports are examples, not discovery rules. The local template uses the same
-settings for these servers; only the endpoint, model name, and server
-capabilities differ. The remote template is for another provider that implements
-the Responses API. Neither template is loaded automatically.
+Ports are examples, not discovery rules or a guarantee about a particular model
+or server version. None of the templates are loaded automatically.
 Consult the server's own documentation and verify your installed build:
 [LM Studio](https://lmstudio.ai/docs/developer/openai-compat/responses),
 [Ollama](https://docs.ollama.com/api/openai-compatibility),
@@ -76,9 +80,11 @@ Consult the server's own documentation and verify your installed build:
 
 ## Continuation and streaming
 
-Custom endpoints receive complete current-turn history, including tool calls and
-results, without `previous_response_id`. Follow-up turns reconstruct saved recent
-conversation, plan, summary, attachment evidence and task context. Input is
+Custom Responses endpoints and all Chat Completions endpoints receive current-turn
+history, including tool calls and results, without `previous_response_id`.
+Only the default Responses endpoint continues by response ID. For the others,
+follow-up turns reconstruct saved recent conversation, plan, summary, attachment
+evidence and task context. Input is
 bounded by `max_custom_turn_input_bytes`; older tool outputs may be replaced by
 explicit omission markers, and an irreducible over-budget turn pauses for an
 explicit continuation. This is not model-generated compaction.
@@ -90,7 +96,7 @@ an immutable evidence artifact and recent messages; subsequent requests rebuild
 context without the old `previous_response_id`. Provider failure, cancellation,
 and invalid or truncated summaries leave the prior snapshot unchanged.
 
-The threshold measures locally rebuilt UTF-8 text bytes. For a custom endpoint,
+The threshold measures locally rebuilt UTF-8 text bytes. For local-history replay,
 its denominator is the smaller of `max_custom_turn_input_bytes` and
 `max_turn_context_bytes`; native Responses uses `max_turn_context_bytes`. Native
 server history remains invisible locally, so the threshold is a floor on measured
@@ -104,14 +110,20 @@ bounded recent-message window, not all server-retained turns. The default
 threshold therefore does not guarantee automatic compaction when only the
 native server-side chain grows. Use the idle command to compact deliberately.
 
-Streaming is preferred. Recognized unsupported-stream errors can fall back to a
-nonstreaming request only before any output event; an interrupted partial stream
-must not be retried as though it never happened. JSON Responses returned to a
-streaming request are normalized. Malformed responses and missing tool identities
+Meldra requests streamed replies. If an endpoint explicitly rejects streaming
+before sending any events, Meldra can request a nonstreaming reply instead.
+Chat Completions also requests token counts; if only that option is rejected,
+Meldra keeps streaming without it. It never resends an interrupted partial
+stream. Complete JSON replies also work. Malformed replies and missing tool identities
 fail closed. Responses replay can carry opaque protocol reasoning transiently,
 but credentials and raw reasoning do not enter durable session or task records.
-Cross-protocol reasoning preservation is not promised.
+When you change protocols and resume a session, Meldra rebuilds context from local
+conversation and task evidence. It does not transfer hidden reasoning or send a
+Chat Completions ID to Responses.
 
-Provider switching that rebuilds history is tracked in the
-[Anthropic adapter issue](https://github.com/ruhuang2001/meldra/issues/66). Compaction
-thresholds are in the [configuration reference](./configuration.md#context-compaction).
+Chat Completions uses `tool_calls` on an assistant message and one `tool` message
+per result. Tool calls require stable completion and call IDs. Meldra waits for a
+complete tool-call batch before dispatch; a length-truncated call does not run.
+For vision-capable models, user images stay with their message. Images from a
+tool appear in a user message labeled with the call ID after all tool results,
+because a Chat Completions `tool` message can carry text but not images.

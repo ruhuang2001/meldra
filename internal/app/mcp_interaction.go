@@ -336,10 +336,13 @@ func (w *Workspace) sampleMCP(ctx context.Context, server string, p *mcp.CreateM
 	if settings.APIKey == "" {
 		return nil, fmt.Errorf("sampling provider is not configured")
 	}
-	backend := provider.Connect(provider.Connection{APIKey: settings.APIKey, BaseURL: settings.BaseURL})
+	backend, err := provider.Connect(provider.Connection{APIKey: settings.APIKey, BaseURL: settings.BaseURL, Protocol: provider.Protocol(settings.ProviderAPI)})
+	if err != nil {
+		return nil, err
+	}
 	inferenceCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
-	result, err := backend.Infer(inferenceCtx, provider.Request{Model: settings.Model, Instructions: p.SystemPrompt, Input: provider.ItemsInput(items), MaxOutputTokens: min(p.MaxTokens, 8192)}, provider.Options{CustomProvider: isCustomBaseURL(settings.BaseURL), MaxResponseBytes: min(1<<20, settings.MaxProviderResponseBytes)}, provider.Observer{})
+	result, err := backend.Infer(inferenceCtx, provider.Request{Model: settings.Model, Instructions: p.SystemPrompt, Input: provider.ItemsInput(items), MaxOutputTokens: min(p.MaxTokens, 8192)}, provider.Options{MaxResponseBytes: min(1<<20, settings.MaxProviderResponseBytes)}, provider.Observer{})
 	cancel()
 	if err != nil {
 		return nil, fmt.Errorf("MCP sampling provider failed")

@@ -19,7 +19,7 @@ lets users inspect and explicitly continue work.
 main.go                          process entry and link-time version
   -> internal/app                signals, CLI/TUI and Agent
        contains Workspace, SessionTools, SessionSaver and taskExecution
-       -> internal/provider      Inference interface; Responses adapter and SDK
+       -> internal/provider      Inference interface; OpenAI protocol adapters and SDK
        -> internal/tool          contracts, observation and validated dispatch
        -> internal/task          record types and transition rules
        -> internal/store         SQLite records, artifacts and execution leases
@@ -81,10 +81,12 @@ history or resuming an unrelated prompt does not execute them automatically.
 
 ## Provider and context
 
-`provider.Inference` uses Meldra request/result types. The concrete Client owns
-Responses SDK conversion, streaming fallback, response-size limits, idle
-watchdogs and custom-gateway compatibility. Clients are serial conversation
-objects and must not be shared between concurrent agents.
+`provider.Inference` uses Meldra request/result types. Its adapters own SDK
+conversion, streaming fallback, response-size limits, idle watchdogs and gateway
+compatibility. Clients are serial conversation objects and must not be shared
+between concurrent agents. **Unreleased:** Chat Completions always rebuilds
+local history; only native Responses can continue by response ID. Clients expose
+the selected protocol and continuation capability without exposing SDK types.
 
 Provider-owned continuation items preserve protocol metadata, including opaque
 fields required for replay. They are in-memory conversation inputs, not a

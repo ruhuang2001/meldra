@@ -1,5 +1,6 @@
 ---
 title: "Configuration"
+description: "Set the model, provider API, credentials, and context limits for Meldra."
 ---
 
 ```text wrap
@@ -13,12 +14,18 @@ title: "Configuration"
 
 The local and OpenAI-compatible TOML examples in
 [`config/examples/`](https://github.com/ruhuang2001/meldra/tree/main/config/examples)
-use placeholder model names and provider URLs. Set both values for your Responses
-API server, and store the remote provider's key in `credentials.env`.
+use placeholder model names and provider URLs. Set both values for your server,
+and store its key in `credentials.env`.
+
+**Unreleased:** `provider_api` selects `responses` (default) or `chat-completions`.
+`MELDRA_PROVIDER_API` overrides the file value. Use the same `base_url` format for
+both: the API root without `/responses` or `/chat/completions`. See [Providers](./providers.md)
+for local and remote examples. Chat Completions uses the custom-provider replay
+budget even on OpenAI's default host.
 
 Set `MELDRA_HOME` to use a different directory. Configuration precedence:
 
-1. `OPENAI_API_KEY`, `OPENAI_MODEL`, `OPENAI_BASE_URL` environment variables
+1. Environment variables such as `OPENAI_API_KEY`, `OPENAI_MODEL`, `OPENAI_BASE_URL`, and `MELDRA_PROVIDER_API`
 2. Files under `~/.meldra`
 3. Built-in defaults
 

@@ -30,7 +30,7 @@ func TestMergeKeepsCompleteToolIdentity(t *testing.T) {
 		if call.CallID != "call" || call.Name != "read_file" || call.Arguments != `{"path":"file.txt"}` {
 			t.Fatalf("lost terminal fields: %+v", call)
 		}
-		followup, err := FollowUp(response.Output, Items{ToolOutput("call", "content")})
+		followup, err := ProtocolResponses.FollowUp(response.Output, Items{ToolOutput("call", "content")})
 		if err != nil {
 			t.Fatal(err)
 		}

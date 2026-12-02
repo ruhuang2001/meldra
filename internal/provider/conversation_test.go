@@ -52,6 +52,12 @@ func TestToolFollowUpInputPreservesReasoningMessagesAndCalls(t *testing.T) {
 		t.Fatal("unsupported output type was silently discarded")
 	}
 }
+
+func boundCustomTurnInput(input responses.ResponseInputParam, limit int) (responses.ResponseInputParam, int, bool, error) {
+	bounded, size, compacted, err := ProtocolResponses.BoundInput(domainItems(input), limit)
+	return wireItems(bounded), size, compacted, err
+}
+
 func TestBoundCustomTurnInputCompactsOldestToolOutputs(t *testing.T) {
 	input := responses.ResponseInputParam{responses.ResponseInputItemParamOfMessage("request", responses.EasyInputMessageRoleUser), functionCallOutput("old", strings.Repeat("x", 2048)), functionCallOutput("new", strings.Repeat("y", 2048))}
 	full, err := json.Marshal(input)

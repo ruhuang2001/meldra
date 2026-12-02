@@ -155,6 +155,11 @@ scope. Recovery pages unknown calls and reads only their approvals; the context
 query decodes at most the most recent 30 tool calls and 10 managed processes.
 Inspection can open an existing store without resolving execution lock paths.
 
+**Unreleased:** New Runs record `provider_api` alongside the sanitized provider
+URL. Chat Completions replay scopes include the protocol so the two APIs can
+share a base URL without treating unrelated tool calls as the same call.
+Existing Responses replay identities do not change.
+
 The application commits tool intent before starting the handler and commits
 the outcome after completion. SQLite cannot atomically commit an external
 command or filesystem edit. Explicit recovery marks formerly planned calls

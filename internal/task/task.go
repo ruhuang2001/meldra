@@ -83,6 +83,7 @@ type Config struct {
 	AutoApprove        *bool    `json:"auto_approve,omitempty"`
 	Model              string   `json:"model"`
 	Provider           string   `json:"provider"`
+	ProviderAPI        string   `json:"provider_api,omitempty"`
 	Workspace          string   `json:"workspace"`
 	Mode               string   `json:"mode,omitempty"`
 	Permissions        string   `json:"permissions,omitempty"`

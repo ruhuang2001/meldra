@@ -1,4 +1,4 @@
-# Responses streaming and continuation
+# Provider streaming and continuation
 
 The provider package owns SDK types, transport state, request options and synchronous observers for one serial conversation. An observer must finish promptly and avoid re-entering the client. Presentation filters apply only to displayed output. The provider result retains the original data. Cancelling the request propagates to the transport but does not itself close a blocked stream that ignores its context. A per-request watchdog measures gaps between successfully decoded events and explicitly closes the stream on idle timeout. A zero timeout selects the default and a negative override disables the watchdog.
 
@@ -9,5 +9,11 @@ Merge terminal output with completed stream items by stable item identity and ou
 Opaque items retain provider continuation fields. When shrinking a tool result, copy its item and override the actual encoded output while retaining identity and status. Test the incremental size calculation against a full encoding, including repeat compaction. Inline images stay attached to the originating message or tool, with locally validated content and detail.
 
 Measure each encoded conversation item once and account for array delimiters. Re-encoding the entire array after every tool-output replacement produces quadratic work on long histories. Keep credentials in the transport configuration and out of model items, results and observer events. Streaming fixtures pass through the public provider boundary so replay sees the opaque items a real provider supplies.
+
+## Chat Completions (unreleased)
+
+Select the protocol explicitly: a single API root can serve both endpoints. Chat Completions IDs identify requests for evidence and tool deduplication, never server-side continuations. The adapter accumulates choice zero's deltas by tool index, including interleaved argument fragments, and reads the final usage-only chunk when present. A finish reason is required; only `tool_calls` can authorize dispatch. An explicit rejection before any event can disable `stream_options.include_usage` or streaming, but cannot switch protocols. Partial streams keep their text and are never replayed.
+
+Replay one assistant message with its text and calls, followed by one result for each call ID. Tool-role messages cannot carry images, so emit labeled user-role attachments *after* the contiguous result batch. Charge each attachment to its originating result in the byte budget: replacing that result must remove its images too. Responses continues to replay its opaque items without translating them to chat messages.
 
 [Provider behavior](../reference/providers.md) · [Architecture](https://github.com/ruhuang2001/meldra/blob/main/engineering/architecture.md)

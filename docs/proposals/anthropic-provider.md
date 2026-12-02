@@ -1,7 +1,7 @@
 # Anthropic Messages provider adapter
 
-Status: proposed, not implemented. The current phase documents and verifies
-Responses-compatible local endpoints; this is a separate second-phase issue.
+Status: proposed, not implemented. Anthropic Messages is separate from the
+OpenAI Responses and Chat Completions (unreleased) adapters.
 
 ## Proposed boundary
 
@@ -9,11 +9,11 @@ Implement a Messages adapter under `internal/provider` behind `Inference`. Keep
 SDK/protocol types out of `internal/app`, `internal/tool`, `internal/task`, and
 `internal/store`. Preserve the existing tool definitions and serial dispatch.
 
-Before introducing a second protocol, add an explicit provider capability
-contract, including `SupportsPreviousResponse()` and `ReplayReasoning()`. Replace
-app-layer URL heuristics, including MCP sampling, with those capabilities.
-Responses gateways continue to use their conservative history and response
-budgets. A general provider registry is deferred until two adapters exist.
+Use the existing protocol selection and capability contract:
+`SupportsPreviousResponse()` controls server-side continuation, and the
+protocol determines whether it can replay opaque reasoning. Keep endpoint
+heuristics inside `internal/provider`, including for MCP sampling. Responses
+gateways must retain their conservative history and response budgets.
 
 Translate function calls/results to `tool_use`/`tool_result` entirely inside the
 adapter, preserving call identities, errors, cancellation, and streaming partial

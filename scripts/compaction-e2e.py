@@ -850,15 +850,7 @@ def config(binary, output):
 def native_binary(output):
     directory = output / 'native-fixture'
     directory.mkdir()
-    source = (ROOT / 'internal/app/agent.go').read_text()
-    replacement, count = re.subn(r'func isCustomBaseURL\(baseURL string\) bool \{.*?\n\}',
-                                'func isCustomBaseURL(baseURL string) bool { return false }', source, count=1, flags=re.S)
-    assert count == 1
-    replacement += '\nfunc init() { if os.Getenv("MELDRA_E2E_FIXTURE_PROBE") == "compaction-native" { fmt.Println("meldra-e2e-overlay:compaction-native"); os.Exit(0) } }\n'
-    path = write(directory / 'agent.go', replacement)
-    subprocess.run(['gofmt', '-w', str(path)], check=True)
-    overlay = directory / 'overlay.json'
-    dump(overlay, {'Replace': {str(ROOT / 'internal/app/agent.go'): str(path)}})
+    overlay, source_sha = cap.native_responses_overlay(directory, 'compaction-native')
     fixture = directory / 'meldra-native'
     env = dict(os.environ, CGO_ENABLED='0', PWD=str(ROOT))
     build = subprocess.run(['go', 'build', '-overlay', str(overlay), '-o', str(fixture), '.'], cwd=ROOT, env=env, capture_output=True, text=True)
@@ -869,7 +861,7 @@ def native_binary(output):
         probe = case.run(['--version'])
         assert probe.stdout.strip() == 'meldra-e2e-overlay:compaction-native' and not probe.stderr
     dump(directory / 'provenance.json', {'binary_sha256': hashlib.sha256(fixture.read_bytes()).hexdigest(),
-         'source_sha256': hashlib.sha256(source.encode()).hexdigest(), 'overlay': str(overlay),
+         'source_sha256': source_sha, 'overlay': str(overlay),
          'boundary': 'Only custom endpoint classification is overridden; Responses transport and compaction execute unchanged against loopback.'})
     return fixture
 
