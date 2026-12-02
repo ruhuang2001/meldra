@@ -8,10 +8,10 @@ import sys
 import tempfile
 import unittest
 
-from test_rsi import NightlyTest
-
 if not __debug__:
     raise SystemExit('Verification requires assertions; unset PYTHONOPTIMIZE and do not use -O.')
+
+import test_rsi
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -85,6 +85,11 @@ class VerificationScriptsTest(unittest.TestCase):
                 self.assertEqual((evidence / 'coverage.out').read_text(), 'coverage-evidence')
                 self.assertFalse(Path((evidence / 'source.txt').read_text().strip()).exists())
                 self.assertIn(str(evidence), result.stdout)
+
+
+def load_tests(loader, tests, _pattern):
+    tests.addTests(loader.loadTestsFromTestCase(test_rsi.NightlyTest))
+    return tests
 
 
 if __name__ == '__main__':

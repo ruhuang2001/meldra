@@ -27,6 +27,10 @@ class GymError(Exception):
     pass
 
 
+class GymTimeout(GymError):
+    pass
+
+
 def check_scorer():
     try:
         meta = importlib.metadata.distribution('swebench').read_text('direct_url.json')
@@ -47,7 +51,7 @@ def docker(*args, deadline, data=None, check=True, timeout=60):
     except FileNotFoundError as exc:
         raise GymError('Docker is required for SWE-Gym generation and grading') from exc
     except subprocess.TimeoutExpired as exc:
-        raise GymError(f'SWE-Gym docker {args[0]} timed out') from exc
+        raise GymTimeout(f'SWE-Gym docker {args[0]} timed out') from exc
     if check and res.returncode:
         raise GymError(f'SWE-Gym docker {args[0]} exited {res.returncode}')
     return res
@@ -72,7 +76,10 @@ def container(image, deadline):
                '--entrypoint=/bin/sleep', image, 'infinity', deadline=deadline)
         yield name
     finally:
-        subprocess.run(['docker', 'rm', '-fv', name], capture_output=True, timeout=30)
+        try:
+            subprocess.run(['docker', 'rm', '-fv', name], capture_output=True, timeout=30)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
 
 
 BRIDGE = '''import base64, http.server, json, sys
@@ -178,16 +185,28 @@ def generate(task, binary, image, env, deadline):
             raise GymError('worker event limit exceeded')
         tools = Counter()
         last = {}
+        malformed = False
         for line in raw.splitlines():
-            last = json.loads(line)
-            if last['kind'] == 'tool_finished':
-                tools[last['data']['name']+':'+last['data']['status']] += 1
-        patch = docker('exec', name, 'bash', '-o', 'pipefail', '-c',
-                       'git -c core.hooksPath=/dev/null add -A && git diff --no-ext-diff --binary --cached "$1" | head -c "$2"',
+            try:
+                event = json.loads(line)
+                if not isinstance(event, dict) or not isinstance(event.get('kind'), str):
+                    raise ValueError('missing event kind')
+                if event['kind'] == 'tool_finished':
+                    data = event['data']
+                    tools[data['name']+':'+data['status']] += 1
+                last = event
+            except (ValueError, KeyError, TypeError):
+                malformed = True
+                break
+        if malformed and result.returncode == 0:
+            raise GymError('worker emitted malformed event stream')
+        patch = docker('exec', name, 'bash', '-ec',
+                       'git -c core.hooksPath=/dev/null add -A && git diff --no-ext-diff --binary --cached "$1" >/tmp/patch && head -c "$2" /tmp/patch',
                        'diff', base, str(PATCH_LIMIT+1), deadline=deadline).stdout
         if len(patch) > PATCH_LIMIT:
             raise GymError('worker patch limit exceeded')
-        completed = result.returncode == 0 and last.get('kind') == 'session_end' and last['data']['status'] == 'succeeded'
+        completed = (not malformed and result.returncode == 0 and last.get('kind') == 'session_end'
+                     and isinstance(last.get('data'), dict) and last['data'].get('status') == 'succeeded')
         return patch, dict(agent_exit=result.returncode, agent_completed=completed, tools=dict(tools),
                            patch_bytes=len(patch), patch_sha256=sha256(patch).hexdigest())
 
@@ -195,6 +214,8 @@ def generate(task, binary, image, env, deadline):
 def score(task, patch, image, deadline):
     if not patch.strip():
         return 'empty_patch'
+    if not task['FAIL_TO_PASS']:
+        raise GymError('SWE-Gym grader missing expected failing tests')
     from swebench.harness.constants import MAP_REPO_VERSION_TO_SPECS
     from swebench.harness.log_parsers import MAP_REPO_TO_PARSER
     from swebench.harness.test_spec import make_test_command
@@ -203,6 +224,7 @@ def score(task, patch, image, deadline):
     specs = MAP_REPO_VERSION_TO_SPECS[repo][task['version']]
     cmd = '\n'.join(['source /opt/miniconda3/bin/activate testbed', 'cd /testbed', *specs.get('eval_commands', []),
                      'export PYTHONPATH="/testbed:/testbed/src${PYTHONPATH:+:$PYTHONPATH}"',
+                     'touch /tmp/tests_started',
                      make_test_command(task)+' >/tmp/tests 2>&1'])
     with container(image, deadline) as name:
         git = ['exec', '-i', name, 'git', '-c', 'safe.directory=/testbed']
@@ -217,21 +239,47 @@ def score(task, patch, image, deadline):
         if any(p.suffix.lower() in ('.c', '.cc', '.cpp', '.h', '.hpp', '.pyx', '.pxd', '.pxi', '.rs') or
                p.name in ('pyproject.toml', 'setup.py', 'setup.cfg', 'meson.build', 'CMakeLists.txt', 'Cargo.toml') for p in paths):
             rebuild = 'source /opt/miniconda3/bin/activate testbed; python -m pip install --no-index --no-deps --no-build-isolation -e . >/tmp/rebuild 2>&1'
-            if docker('exec', name, 'bash', '-ec', rebuild, check=False, deadline=deadline, timeout=900).returncode:
-                raise GymError('offline project rebuild failed; refusing to score prebuilt code')
+            try:
+                rebuilt = docker('exec', name, 'bash', '-ec', rebuild, check=False, deadline=deadline, timeout=900)
+            except GymTimeout:
+                if time.monotonic() >= deadline:
+                    raise
+                return 'invalid_patch'
+            if rebuilt.returncode == 125:
+                raise GymError('SWE-Gym docker exec exited 125 during rebuild')
+            if rebuilt.returncode:
+                return 'invalid_patch'
         if docker(*git, 'apply', '--whitespace=nowarn', '-', data=task['test_patch'].encode(), check=False, deadline=deadline).returncode:
-            raise GymError('independent test patch could not be applied')
-        result = docker('exec', name, 'bash', '-ec', cmd, check=False, timeout=900, deadline=deadline)
-        if result.returncode not in (0, 1):
+            docker(*git, 'reset', '--hard', task['base_commit'], deadline=deadline)
+            if docker(*git, 'apply', '--check', '--whitespace=nowarn', '-', data=task['test_patch'].encode(), check=False, deadline=deadline).returncode:
+                raise GymError('independent test patch could not be applied')
+            return 'invalid_patch'
+        try:
+            result = docker('exec', name, 'bash', '-ec', cmd, check=False, timeout=900, deadline=deadline)
+        except GymTimeout:
+            if time.monotonic() >= deadline:
+                raise
+            if docker('exec', name, 'test', '-f', '/tmp/tests_started', check=False, deadline=deadline).returncode == 0:
+                return 'unresolved'
+            raise
+        if result.returncode in (125, 126, 127):
             raise GymError('SWE-Gym test runner failed, exit '+str(result.returncode))
+        if docker('exec', name, 'test', '-f', '/tmp/tests_started', check=False, deadline=deadline).returncode != 0:
+            raise GymError('SWE-Gym test setup failed, exit '+str(result.returncode))
         log = docker('exec', name, 'head', '-c', str(LOG_LIMIT+1), '/tmp/tests', deadline=deadline).stdout
     if len(log) > LOG_LIMIT:
-        raise GymError('SWE-Gym test output limit exceeded')
+        if result.returncode == 0:
+            raise GymError('SWE-Gym test output limit exceeded')
+        return 'unresolved'
     states = MAP_REPO_TO_PARSER[repo](log.decode(errors='replace'))
-    if not task['FAIL_TO_PASS'] or not all(t in states for k in ('FAIL_TO_PASS', 'PASS_TO_PASS') for t in task[k]):
-        raise GymError('SWE-Gym grader missing expected test outcomes')
+    if not all(t in states for k in ('FAIL_TO_PASS', 'PASS_TO_PASS') for t in task[k]):
+        if result.returncode == 0:
+            raise GymError('SWE-Gym grader missing expected test outcomes')
+        return 'unresolved'
     report = get_eval_tests_report(states, task)
     for key in ('FAIL_TO_PASS', 'PASS_TO_PASS'):
         if len(report[key]['success'])+len(report[key]['failure']) != len(task[key]):
-            raise GymError('SWE-Gym grader did not classify all expected tests')
+            if result.returncode == 0:
+                raise GymError('SWE-Gym grader did not classify all expected tests')
+            return 'unresolved'
     return 'resolved' if get_resolution_status(report) == ResolvedStatus.FULL.value else 'unresolved'
