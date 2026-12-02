@@ -17,3 +17,4 @@ __pycache__/
 *$py.class
 
 .playwright-cli/
+/.amp/portals/*
