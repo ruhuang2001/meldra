@@ -359,6 +359,31 @@ class NightlyTest(unittest.TestCase):
 
         self.assertEqual(run_score(native_rebuild_fail), 'invalid_patch')
 
+        for runner_rc in (125, 126, 127):
+            def native_rebuild_env_fail(*args, rc=runner_rc, **_kwargs):
+                if 'diff' in args and '--name-only' in args:
+                    return ok(b'ext.pyx\0')
+                if 'bash' in args and any('pip install' in str(a) for a in args):
+                    return ok(rc=rc)
+                return ok()
+
+            with self.assertRaisesRegex(gym_runner.GymError, f'exit {runner_rc}'):
+                run_score(native_rebuild_env_fail)
+
+        parsed_states.update(test_fix='PASSED', test_keep='PASSED')
+        for crash_rc in (2, 137, 139):
+            def crashed_after_passing_log(*args, rc=crash_rc, **_kwargs):
+                if 'diff' in args and '--name-only' in args:
+                    return ok(b'src.py\0')
+                if 'bash' in args:
+                    return ok(rc=rc)
+                if 'test' in args and '/tmp/tests_started' in args:
+                    return ok(rc=0)
+                return ok()
+
+            self.assertEqual(run_score(crashed_after_passing_log), 'unresolved')
+        parsed_states.clear()
+
         def test_patch_conflict_from_candidate(*args, **_kwargs):
             if 'diff' in args and '--name-only' in args:
                 return ok(b'src.py\0')

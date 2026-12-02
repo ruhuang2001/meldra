@@ -245,8 +245,8 @@ def score(task, patch, image, deadline):
                 if time.monotonic() >= deadline:
                     raise
                 return 'invalid_patch'
-            if rebuilt.returncode == 125:
-                raise GymError('SWE-Gym docker exec exited 125 during rebuild')
+            if rebuilt.returncode in (125, 126, 127):
+                raise GymError('SWE-Gym rebuild runner failed, exit '+str(rebuilt.returncode))
             if rebuilt.returncode:
                 return 'invalid_patch'
         if docker(*git, 'apply', '--whitespace=nowarn', '-', data=task['test_patch'].encode(), check=False, deadline=deadline).returncode:
@@ -266,6 +266,8 @@ def score(task, patch, image, deadline):
             raise GymError('SWE-Gym test runner failed, exit '+str(result.returncode))
         if docker('exec', name, 'test', '-f', '/tmp/tests_started', check=False, deadline=deadline).returncode != 0:
             raise GymError('SWE-Gym test setup failed, exit '+str(result.returncode))
+        if result.returncode not in (0, 1):
+            return 'unresolved'
         log = docker('exec', name, 'head', '-c', str(LOG_LIMIT+1), '/tmp/tests', deadline=deadline).stdout
     if len(log) > LOG_LIMIT:
         if result.returncode == 0:
