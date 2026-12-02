@@ -9,14 +9,17 @@ import (
 )
 
 func detectSystemWebProxy() systemWebProxy {
-	if environment := webProxyFromEnvironment(); environment.address != "" {
+	environment := webProxyFromEnvironment()
+	if environment.http != "" || environment.https != "" {
 		return environment
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	output, err := exec.CommandContext(ctx, "scutil", "--proxy").Output()
 	if err != nil {
-		return systemWebProxy{}
+		return environment
 	}
-	return parseScutilProxy(string(output))
+	proxy := parseScutilProxy(string(output))
+	proxy.bypass = append(proxy.bypass, environment.bypass...)
+	return proxy
 }

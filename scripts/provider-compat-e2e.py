@@ -69,7 +69,10 @@ def scenario(binary, output, mode):
                             assert 'Read the fixture' in cap.text(inputs), inputs
                             items = [{'type': 'message', 'id': 'msg', 'role': 'assistant', 'status': 'completed',
                                       'content': [{'type': 'output_text', 'text': 'COMPAT_COMPLETE', 'annotations': []}]}]
-                        response = {'id': '' if mode == 'missing-id' else 'resp_' + str(turn), 'object': 'response', 'status': 'completed', 'output': items}
+                        if mode == 'duplicate-call-id':
+                            items.append(dict(items[0], id='fc_duplicate'))
+                        response = {'id': '' if mode == 'missing-id' else 'resp_' + str(turn), 'object': 'response', 'status': 'completed', 'output': items,
+                                    'usage': {'input_tokens': 17, 'output_tokens': 3, 'total_tokens': 20}}
                         body = cap.text(response).encode()
                         self.send_response(200)
                     self.send_header('Content-Type', 'application/json')
@@ -84,15 +87,21 @@ def scenario(binary, output, mode):
         threading.Thread(target=case.server.serve_forever, daemon=True).start()
         cap.write(case.state / 'config.toml', f'model="compat-fixture"\nbase_url="http://127.0.0.1:{case.server.server_port}/v1"\nallow_insecure_base_url=true\n').chmod(0o600)
         cap.write(case.workspace / 'fixture.txt', 'PROVIDER_FIXTURE\n')
-        result = case.chat('Read the fixture', flags=['--mode', 'plan'], success=mode not in ('partial-error', 'missing-id'))
+        result = case.chat('Read the fixture', flags=['--mode', 'plan'], success=mode not in ('partial-error', 'missing-id', 'duplicate-call-id'))
         if mode == 'partial-error':
             assert len(case.requests) == 1, case.requests
             assert 'PARTIAL_VISIBLE' in result.stdout, result.stdout
             snapshots = list((case.state / 'tasks/sessions').glob('*.json'))
             assert 'PARTIAL_VISIBLE' in snapshots[0].read_text()
-        elif mode == 'missing-id':
+        elif mode in ('missing-id', 'duplicate-call-id'):
             assert len(case.requests) == 1
-            assert not case.audit()[0].get('tool_calls'), 'missing response identity dispatched a tool'
+            record, = case.audit()
+            assert record['runs'][0]['status'] == 'failed' and not record.get('tool_calls'), record
+            events = [e for e in record['events'] if e['kind'].startswith('model.')]
+            assert [e['kind'] for e in events] == ['model.requested', 'model.failed'], events
+            measurement = events[-1]['data']
+            assert measurement['duration_ms'] >= 0 and (measurement['input_tokens'], measurement['output_tokens']) == (17, 3), measurement
+            assert not measurement.get('proposal_sample'), measurement
         else:
             assert 'COMPAT_COMPLETE' in result.stdout
             assert len(case.requests) == (3 if mode == 'fallback' else 2)
@@ -109,7 +118,7 @@ def main():
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=False)
     report = {'passed': False, 'scenarios': []}
-    for mode in ('json-stream-response', 'hosted-search', 'fallback', 'partial-error', 'missing-id'):
+    for mode in ('json-stream-response', 'hosted-search', 'fallback', 'partial-error', 'missing-id', 'duplicate-call-id'):
         result = {'name': mode, 'passed': False}
         try:
             scenario(args.binary.resolve(), args.output.resolve(), mode)

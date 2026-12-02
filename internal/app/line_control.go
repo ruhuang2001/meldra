@@ -193,6 +193,18 @@ func newLineController(ctx context.Context, input *mcpCLIInput, agent *Agent, ou
 func (l *lineController) read() {
 	defer close(l.done)
 	defer close(l.lines)
+	var checks chan func()
+	if l.agent.hooks.has(hookEventUserPromptSubmit) {
+		checks = make(chan func(), 32)
+		var worker sync.WaitGroup
+		worker.Go(func() {
+			for check := range checks {
+				check()
+			}
+		})
+		defer worker.Wait()
+		defer close(checks)
+	}
 	for {
 		line, err := l.input.ReadString('\n')
 		if err != nil && err != io.EOF && l.ctx.Err() == nil {
@@ -203,12 +215,12 @@ func (l *lineController) read() {
 		line = strings.TrimSuffix(strings.TrimSuffix(line, "\n"), "\r")
 		if line != "" && !l.human.Load() {
 			if kind, text, ok := parseControlText(line); ok {
-				controlErr := l.agent.SubmitControl(kind, text)
+				check, controlErr := l.agent.prepareControl(kind, text)
 				if !errors.Is(controlErr, ErrNoActiveTurn) {
-					if controlErr != nil {
-						fmt.Fprintln(l.output, "Control failed:", sanitizeTerminalText(controlErr.Error()), "\nUnsubmitted input:", sanitizeTerminalText(line))
+					if check != nil {
+						checks <- func() { l.reportControl(kind, line, check()) }
 					} else {
-						fmt.Fprintln(l.output, map[string]string{"steer": "Steering received", "queue": "Queued", "stop": "Stop requested", "mode": "Mode change requested"}[kind])
+						l.reportControl(kind, line, controlErr)
 					}
 					if err != nil {
 						return
@@ -225,6 +237,14 @@ func (l *lineController) read() {
 		if err != nil {
 			return
 		}
+	}
+}
+
+func (l *lineController) reportControl(kind, line string, err error) {
+	if err != nil {
+		fmt.Fprintln(l.output, "Control failed:", sanitizeTerminalText(err.Error()), "\nUnsubmitted input:", sanitizeTerminalText(line))
+	} else {
+		fmt.Fprintln(l.output, map[string]string{"steer": "Steering received", "queue": "Queued", "stop": "Stop requested", "mode": "Mode change requested"}[kind])
 	}
 }
 

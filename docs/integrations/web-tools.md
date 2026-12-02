@@ -58,10 +58,11 @@ must pass the public-address check, and the connection dials a validated numeric
 address directly, so no second hostname lookup can substitute a rebound private
 address. In that mode the local check is the boundary.
 
-Meldra detects the machine's HTTP proxy: `HTTPS_PROXY`, `HTTP_PROXY`, or
-`ALL_PROXY` when set, otherwise the operating system's own settings (on macOS,
-the enabled HTTP/HTTPS proxy from `scutil --proxy`). Nothing needs configuring on
-a machine that already routes traffic through a proxy. With a proxy in effect,
+**Unreleased:** Meldra selects `HTTP_PROXY` or `HTTPS_PROXY` from the target URL
+scheme, including on each redirect, regardless of port. `ALL_PROXY` is the fallback
+for either scheme; lowercase variable names also work. If no supported proxy is
+set in the environment, macOS uses the enabled HTTP and HTTPS entries from
+`scutil --proxy`. A scheme without a matching proxy uses direct access. With a proxy in effect,
 requests tunnel through it with `CONNECT` and the proxy resolves the target
 hostname, so fake-IP or transparent DNS that answers public hosts with
 placeholder addresses no longer blocks web tools. `NO_PROXY` entries bypass the
@@ -72,7 +73,7 @@ finds through your own system settings; `web.proxy = "127.0.0.1:7890"` overrides
 detection when a machine needs an explicit value.
 
 Redirects are followed manually, at most five times. Each target is revalidated
-and each connection repeats DNS/address validation. Cookies, site credentials
+and each direct connection repeats DNS/address validation. Cookies, site credentials
 and Authorization headers are never sent by builtin fetch. It supports HTML,
 other `text/*`, `application/json` and `+json` responses. Missing or binary MIME
 types are rejected. HTML scripts/styles/templates and comments are omitted;

@@ -50,15 +50,18 @@ func (a *Agent) hookBasePayload(eventName string) hookPayload {
 	}
 }
 
-func (a *Agent) hookDispatchOpts(matchTarget string) hookDispatchOptions {
+func (a *Agent) hookDispatchOpts(payload hookPayload, matchTarget string) hookDispatchOptions {
+	emit := func(kind UIEventKind, text string) {
+		if a.events != nil {
+			a.events.Emit(UIEvent{Kind: kind, Text: text, TaskID: payload.SessionID, RunID: payload.Meldra.RunID})
+		} else if kind == UIEventNotice {
+			a.emitNotice(text)
+		}
+	}
 	return hookDispatchOptions{
 		matchTarget: matchTarget,
-		onStatus: func(text string) {
-			a.emit(UIEvent{Kind: UIEventStatus, Text: text})
-		},
-		onNotice: func(text string) {
-			a.emitNotice(text)
-		},
+		onStatus:    func(text string) { emit(UIEventStatus, text) },
+		onNotice:    func(text string) { emit(UIEventNotice, text) },
 	}
 }
 
@@ -69,7 +72,7 @@ func (a *Agent) startSessionHooks(ctx context.Context, source string) {
 	}
 	payload := a.hookBasePayload(hookEventSessionStart)
 	payload.Source = cmp.Or(source, "startup")
-	outcome := a.hooks.dispatch(ctx, payload, a.hookDispatchOpts(payload.Source))
+	outcome := a.hooks.dispatch(ctx, payload, a.hookDispatchOpts(payload, payload.Source))
 	a.sessionHookContext = outcome.additionalContext
 }
 
@@ -79,21 +82,20 @@ func (a *Agent) endSessionHooks(reason string) {
 	}
 	payload := a.hookBasePayload(hookEventSessionEnd)
 	payload.Reason = cmp.Or(reason, "other")
-	a.hooks.dispatch(context.Background(), payload, a.hookDispatchOpts(payload.Reason))
+	a.hooks.dispatch(context.Background(), payload, a.hookDispatchOpts(payload, payload.Reason))
 }
 
-func (a *Agent) runUserPromptHook(ctx context.Context, prompt string) (hookOutcome, error) {
-	return a.checkSubmittedPrompt(ctx, prompt, "")
-}
-
-func (a *Agent) checkSubmittedPrompt(ctx context.Context, prompt, reservedRunID string) (hookOutcome, error) {
+func (a *Agent) checkSubmittedPrompt(ctx context.Context, prompt, reservedRunID string, control *ControlRequest) (hookOutcome, error) {
+	if control != nil && control.hookContext != nil {
+		return hookOutcome{additionalContext: *control.hookContext}, nil
+	}
 	if a.hooks == nil || !a.hooks.has(hookEventUserPromptSubmit) {
 		return hookOutcome{}, nil
 	}
 	payload := a.hookBasePayload(hookEventUserPromptSubmit)
 	payload.Prompt = prompt
 	payload.TurnID = cmp.Or(reservedRunID, payload.Meldra.RunID)
-	outcome := a.hooks.dispatch(ctx, payload, a.hookDispatchOpts(""))
+	outcome := a.hooks.dispatch(ctx, payload, a.hookDispatchOpts(payload, ""))
 	if outcome.blocked {
 		if a.execution != nil {
 			if err := a.execution.event(ctx, "hook.prompt_blocked", "failed", map[string]string{"turn_id": payload.TurnID}); err != nil {
@@ -113,7 +115,7 @@ func (a *Agent) runStopHook(ctx context.Context, stopHookActive bool, lastAssist
 	payload.TurnID = payload.Meldra.RunID
 	payload.StopHookActive = new(stopHookActive)
 	payload.LastAssistantMessage = capText(lastAssistantMessage)
-	return a.hooks.dispatch(ctx, payload, a.hookDispatchOpts(""))
+	return a.hooks.dispatch(ctx, payload, a.hookDispatchOpts(payload, ""))
 }
 
 func (a *Agent) runPreCompactHook(ctx context.Context, trigger, focus string) hookOutcome {
@@ -127,7 +129,7 @@ func (a *Agent) runPreCompactHook(ctx context.Context, trigger, focus string) ho
 	payload := a.hookBasePayload(hookEventPreCompact)
 	payload.Trigger = hookTrigger
 	payload.CustomInstructions = focus
-	return a.hooks.dispatch(ctx, payload, a.hookDispatchOpts(hookTrigger))
+	return a.hooks.dispatch(ctx, payload, a.hookDispatchOpts(payload, hookTrigger))
 }
 
 func (a *Agent) runPostCompactHook(ctx context.Context, trigger, summary string, fromBytes, toBytes, keptMessages int) {
@@ -144,7 +146,7 @@ func (a *Agent) runPostCompactHook(ctx context.Context, trigger, summary string,
 	payload.Meldra.FromBytes = fromBytes
 	payload.Meldra.ToBytes = toBytes
 	payload.Meldra.KeptMessages = keptMessages
-	a.hooks.dispatch(ctx, payload, a.hookDispatchOpts(hookTrigger))
+	a.hooks.dispatch(ctx, payload, a.hookDispatchOpts(payload, hookTrigger))
 }
 
 func (a *Agent) hookContextInstructions() string {
@@ -365,7 +367,7 @@ func (a *Agent) invokeToolWithoutExecutionHooks(ctx context.Context, callID, nam
 		payload.ToolInput = input
 		payload.ToolUseID = callID
 		payload.Meldra.Effect = string(toolEffect(name))
-		outcome := a.hooks.dispatch(ctx, payload, a.hookDispatchOpts(name))
+		outcome := a.hooks.dispatch(ctx, payload, a.hookDispatchOpts(payload, name))
 		if ctx.Err() != nil {
 			return tool.Result{Status: tool.Cancelled, Error: ctx.Err().Error()}, ctx.Err()
 		}
@@ -399,7 +401,7 @@ func (a *Agent) invokeToolWithoutExecutionHooks(ctx context.Context, callID, nam
 					DurationMS: result.DurationMS,
 					Truncated:  result.Truncated,
 				}
-				post := a.hooks.dispatch(ctx, payload, a.hookDispatchOpts(name))
+				post := a.hooks.dispatch(ctx, payload, a.hookDispatchOpts(payload, name))
 				appendHookToolContext(&result, hookEventPreToolUse, preContext)
 				appendHookToolContext(&result, hookEventPostToolUse, post.additionalContext)
 				return result, callErr
@@ -422,7 +424,7 @@ func (a *Agent) invokeToolWithoutExecutionHooks(ctx context.Context, callID, nam
 					DurationMS: result.DurationMS,
 					Truncated:  result.Truncated,
 				}
-				post := a.hooks.dispatch(ctx, payload, a.hookDispatchOpts(name))
+				post := a.hooks.dispatch(ctx, payload, a.hookDispatchOpts(payload, name))
 				appendHookToolContext(&result, hookEventPreToolUse, preContext)
 				appendHookToolContext(&result, hookEventPostToolUseFailure, post.additionalContext)
 				return result, callErr

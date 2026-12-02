@@ -185,22 +185,7 @@ func (a *Agent) compactContext(ctx context.Context, trigger, focus, request stri
 	if err = ctx.Err(); err != nil {
 		return false, err
 	}
-	if err = provider.Validate(result.Response); err != nil {
-		return false, err
-	}
-	if result.Response.IncompleteReason != "" || countToolCalls(result.Response.Output) != 0 {
-		return false, fmt.Errorf("compaction response must be complete and contain no tool calls")
-	}
-	summary := strings.TrimSpace(result.Response.OutputText())
-	if summary == "" {
-		summary = strings.TrimSpace(result.StreamedText)
-	}
-	if summary == "" || len(summary) > maxSessionSummaryBytes || !utf8.ValidString(summary) {
-		return false, fmt.Errorf("compaction summary must be nonempty UTF-8 text of at most %d bytes", maxSessionSummaryBytes)
-	}
-	if a.compactionContainsSecret(summary) {
-		return false, fmt.Errorf("compaction summary contains a configured credential; prior context retained")
-	}
+	summary := result.text
 	artifact.Summary, next.Summary = summary, summary
 	after, err := a.measuredCompactionContext(ctx, request, &next, artifact)
 	if err != nil {
@@ -254,6 +239,23 @@ func (a *Agent) compactionNotice(text string) {
 		return
 	}
 	a.emitNotice(text)
+}
+
+func (a *Agent) compactionSummary(result provider.Result) (string, error) {
+	if result.Response.IncompleteReason != "" || countToolCalls(result.Response.Output) != 0 {
+		return "", fmt.Errorf("compaction response must be complete and contain no tool calls")
+	}
+	summary := strings.TrimSpace(result.Response.OutputText())
+	if summary == "" {
+		summary = strings.TrimSpace(result.StreamedText)
+	}
+	if summary == "" || len(summary) > maxSessionSummaryBytes || !utf8.ValidString(summary) {
+		return "", fmt.Errorf("compaction summary must be nonempty UTF-8 text of at most %d bytes", maxSessionSummaryBytes)
+	}
+	if a.compactionContainsSecret(summary) {
+		return "", fmt.Errorf("compaction summary contains a configured credential; prior context retained")
+	}
+	return summary, nil
 }
 
 func (a *Agent) compactionContainsSecret(text string) bool {

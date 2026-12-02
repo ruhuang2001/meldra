@@ -1427,27 +1427,31 @@ func TestWebProxyDetection(t *testing.T) {
 	t.Setenv("all_proxy", "")
 	t.Setenv("no_proxy", "")
 
-	address, source, _ := resolveWebProxy(" 127.0.0.1:1087 ")
-	if address != "127.0.0.1:1087" || source != "configured" {
-		t.Fatalf("configured proxy = %q (%s)", address, source)
+	proxy, source := resolveWebProxy(" 127.0.0.1:1087 ")
+	if proxy.http != "127.0.0.1:1087" || proxy.https != proxy.http || source != "configured" {
+		t.Fatalf("configured proxy = %+v (%s)", proxy, source)
 	}
-	if address, source, _ := resolveWebProxy("socks5://127.0.0.1:1080"); address != "" || source != "" {
-		t.Fatalf("accepted an invalid configured override: %q", address)
+	if proxy, source := resolveWebProxy("socks5://127.0.0.1:1080"); proxy.display() != "" || source != "" {
+		t.Fatalf("accepted an invalid configured override: %+v", proxy)
 	}
 
 	t.Setenv("HTTPS_PROXY", "http://127.0.0.1:7891")
 	t.Setenv("NO_PROXY", "internal.example, 10.0.0.0/8, *.corp.example, .dotted.example")
-	address, source, bypass := resolveWebProxy("")
-	if address != "127.0.0.1:7891" || source != "system" {
-		t.Fatalf("environment proxy = %q (%s)", address, source)
+	proxy, source = resolveWebProxy("")
+	if proxy.http != "" || proxy.https != "127.0.0.1:7891" || source != "system" {
+		t.Fatalf("environment proxy = %+v (%s)", proxy, source)
+	}
+	t.Setenv("all_proxy", "127.0.0.1:7892")
+	if proxy, _ := resolveWebProxy(""); proxy.http != "127.0.0.1:7892" || proxy.https != "127.0.0.1:7891" {
+		t.Fatalf("environment fallback = %+v", proxy)
 	}
 	for _, host := range []string{"internal.example", "git.internal.example", "10.1.2.3", "wiki.corp.example", "api.dotted.example"} {
-		if !hostMatchesBypass(host, bypass) {
+		if !hostMatchesBypass(host, proxy.bypass) {
 			t.Fatalf("%s should bypass the proxy", host)
 		}
 	}
 	for _, host := range []string{"example.com", "10.1.2.3.example.com", "corp.example.org", "dotted.example"} {
-		if hostMatchesBypass(host, bypass) {
+		if hostMatchesBypass(host, proxy.bypass) {
 			t.Fatalf("%s should not bypass the proxy", host)
 		}
 	}
@@ -1469,24 +1473,24 @@ func TestScutilProxyDetection(t *testing.T) {
   HTTPPort : 7890
   HTTPProxy : 127.0.0.1
   HTTPSEnable : 1
-  HTTPSPort : 7890
+  HTTPSPort : 7891
   HTTPSProxy : 127.0.0.1
   ProxyAutoConfigEnable : 0
   SOCKSEnable : 0
 }`
 	proxy := parseScutilProxy(sample)
-	if proxy.address != "127.0.0.1:7890" {
-		t.Fatalf("detected proxy = %q", proxy.address)
+	if proxy.http != "127.0.0.1:7890" || proxy.https != "127.0.0.1:7891" {
+		t.Fatalf("detected proxy = %+v", proxy)
 	}
 	if !hostMatchesBypass("192.168.3.167", proxy.bypass) || !hostMatchesBypass("captive.apple.com", proxy.bypass) || hostMatchesBypass("example.com", proxy.bypass) {
 		t.Fatalf("bypass entries = %v", proxy.bypass)
 	}
 	disabled := parseScutilProxy(strings.ReplaceAll(sample, "HTTPEnable : 1", "HTTPEnable : 0"))
-	if disabled.address == "" {
+	if disabled.https == "" || disabled.http != "" {
 		t.Fatal("HTTPS proxy should still be detected when HTTP is disabled")
 	}
-	if none := parseScutilProxy(strings.ReplaceAll(strings.ReplaceAll(sample, "HTTPSEnable : 1", "HTTPSEnable : 0"), "HTTPEnable : 1", "HTTPEnable : 0")); none.address != "" {
-		t.Fatalf("disabled proxy reported as %q", none.address)
+	if none := parseScutilProxy(strings.ReplaceAll(strings.ReplaceAll(sample, "HTTPSEnable : 1", "HTTPSEnable : 0"), "HTTPEnable : 1", "HTTPEnable : 0")); none.http != "" || none.https != "" {
+		t.Fatalf("disabled proxy reported as %+v", none)
 	}
 }
 

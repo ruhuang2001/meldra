@@ -82,6 +82,8 @@ class Origin:
                 if self.path.startswith('/redirect/'):
                     count = int(self.path.rsplit('/', 1)[1])
                     self.reply(302, headers={'Location': '/redirect/' + str(count - 1) if count else '/html', 'Set-Cookie': 'secret=must-not-forward'})
+                elif self.path == '/to-https':
+                    self.reply(302, headers={'Location': 'https://public.example:8080/html'})
                 elif self.path == '/private-redirect':
                     self.reply(302, headers={'Location': 'http://127.0.0.1:' + str(origin.http.server_port) + '/must-not-reach'})
                 elif self.path == '/credential-redirect':
@@ -428,8 +430,8 @@ def proxy_tunnel(binary, output, origin):
         def log_message(self, *_args):
             pass
         def do_CONNECT(self):
-            tunnels.append(self.path)
-            port = origin.https.server_port if self.path.endswith(':443') else origin.http.server_port
+            tunnels.append((self.server.server_port, self.path))
+            port = origin.https.server_port if self.server is proxy else origin.http.server_port
             upstream = socket.create_connection(('127.0.0.1', port), timeout=5)
             self.wfile.write(b'HTTP/1.1 200 Connection Established\r\n\r\n')
             self.wfile.flush()
@@ -451,17 +453,20 @@ def proxy_tunnel(binary, output, origin):
             upstream_thread.join(timeout=5)
             upstream.close()
     proxy = Proxy(('127.0.0.1', 0), ProxyHandler)
+    http_proxy = Proxy(('127.0.0.1', 0), ProxyHandler)
     threading.Thread(target=proxy.serve_forever, daemon=True).start()
+    threading.Thread(target=http_proxy.serve_forever, daemon=True).start()
     try:
-        with Case(binary, output, 'proxy-tunnel', [{'calls': [('web_fetch', {'url': 'https://public.example/html'})]}, {}]) as case:
+        with Case(binary, output, 'proxy-tunnel', [{'calls': [('web_fetch', {'url': 'http://public.example:8080/to-https'})]}, {}]) as case:
             origin.attach(case)
             del case.env['NO_PROXY']
             case.env['HTTPS_PROXY'] = 'http://127.0.0.1:' + str(proxy.server_port)
+            case.env['HTTP_PROXY'] = 'http://127.0.0.1:' + str(http_proxy.server_port)
             case.chat(flags=['--auto-approve'])
             ledger, records = calls(case)
             assert ledger[0]['result']['status'] == 'succeeded', ledger
             assert 'VISIBLE_MARKER' in ledger[0]['result']['output'], ledger
-            assert tunnels == ['public.example:443'], tunnels
+            assert tunnels == [(http_proxy.server_port, 'public.example:8080'), (proxy.server_port, 'public.example:8080')], tunnels
             assert ledger[0]['result']['output'].count('title') > 0, ledger
             network = (case.directory / 'network.log').read_text() if (case.directory / 'network.log').exists() else ''
             assert 'lookup public.example' not in network, 'proxied fetch resolved the target locally: ' + network
@@ -476,6 +481,8 @@ def proxy_tunnel(binary, output, origin):
             assert 'web proxy connection failed to 127.0.0.1:1' in ledger[0]['result']['error'] and 'proxy is unreachable' in ledger[0]['result']['error'], ledger
             case.complete()
     finally:
+        http_proxy.shutdown()
+        http_proxy.server_close()
         proxy.shutdown()
         proxy.server_close()
 

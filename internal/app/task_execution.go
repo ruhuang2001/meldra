@@ -41,6 +41,7 @@ type taskExecution struct {
 	lease              *taskstore.Lease
 	run                task.Run
 	current            *task.ToolCall
+	resourceRead       bool
 	pendingApprovalID  string
 	err                error
 	resume             bool
@@ -508,12 +509,14 @@ func (e *taskExecution) invokePlanned(ctx context.Context, registry *tool.Regist
 	}
 	if !e.waitingApproval && ctx.Err() == nil && (stored.Status == task.ToolSucceeded || stored.Status == task.ToolFailed) {
 		postHook := e.runPostToolHook(ctx, call, stored)
-		appendHookToolContext(&result, hookEventPreToolUse, preHook.additionalContext)
-		postEvent := hookEventPostToolUse
-		if stored.Status == task.ToolFailed {
-			postEvent = hookEventPostToolUseFailure
+		if !e.resourceRead {
+			appendHookToolContext(&result, hookEventPreToolUse, preHook.additionalContext)
+			postEvent := hookEventPostToolUse
+			if stored.Status == task.ToolFailed {
+				postEvent = hookEventPostToolUseFailure
+			}
+			appendHookToolContext(&result, postEvent, postHook.additionalContext)
 		}
-		appendHookToolContext(&result, postEvent, postHook.additionalContext)
 	}
 	return result, callErr
 }

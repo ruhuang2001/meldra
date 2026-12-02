@@ -9,6 +9,7 @@ import select
 from pathlib import Path
 import subprocess
 import sys
+import time
 import traceback
 
 spec = importlib.util.spec_from_file_location('capability', Path(__file__).with_name('capability-e2e.py'))
@@ -37,7 +38,7 @@ def read_jsonl(path):
 
 
 def external_memory_and_surfaces(binary, output):
-    with cap.Case(binary, output, 'external-memory-and-surfaces', [{}, {}, {}, {'hold': True}, {}, {}]) as case:
+    with cap.Case(binary, output, 'external-memory-and-surfaces', [{}, {}, {}, {'stream_wait': True}, {'text': 'FOLLOWUP_COMPLETE'}]) as case:
         scripts = case.directory / 'scripts'
         scripts.mkdir(mode=0o700)
         log = case.directory / 'memory-hook.jsonl'
@@ -97,13 +98,14 @@ elif event == 'UserPromptSubmit':
         assert 'MEM_STARTUP_CONTEXT' in case.requests[2]['instructions'], case.requests[2]['instructions']
 
         before_queue = len(read_jsonl(log))
+        case.release.clear()
         with cap.Interactive(case, terminal=False) as line:
-            case.wait_requests(4)
+            line.wait('CAPABILITY_PARTIAL_STREAM')
             line.send('/queue Queued follow-up prompt')
-            line.wait('Queued')
+            line.wait('Queued\n')
             case.release.set()
             case.wait_requests(5)
-            line.wait('CAPABILITY_COMPLETE')
+            line.wait('FOLLOWUP_COMPLETE')
             line.finish()
 
         queued_events = [
@@ -111,8 +113,8 @@ elif event == 'UserPromptSubmit':
             if ev.get('hook_event_name') == 'UserPromptSubmit' and ev.get('prompt') == 'Queued follow-up prompt'
         ]
         assert len(queued_events) == 1, queued_events
+        assert 'TURN_MEM:Queued follow-up prompt' in case.requests[4]['instructions']
 
-        case.steps.pop()
         events = read_jsonl(log)
         surfaces = {ev.get('meldra', {}).get('surface') for ev in events}
         assert {'stream-json', 'tui', 'line'}.issubset(surfaces), surfaces
@@ -456,6 +458,17 @@ def read_resource(binary, output):
         assert tool["result"]["isError"], tool
         for response in (resource, listing):
             assert "result" not in response and "read declined" in response["error"]["message"], response
+        contexts = {event: {'hookSpecificOutput': {'hookEventName': event, 'additionalContext': 'CONTEXT_' + event}}
+                    for event in ('PreToolUse', 'PostToolUse')}
+        configure(case, {event: groups(python_hook(f'print({json.dumps(value)!r})'), matcher='read_file|list_files')
+                         for event, value in contexts.items()})
+        with mcp_client(case) as rpc:
+            tool = rpc("tools/call", {"name": "read_file", "arguments": {"path": "a.txt", "offset": None, "limit": None}})
+            resource = rpc("resources/read", {"uri": "meldra://workspace/a.txt"})["result"]["contents"][0]["text"]
+            listing = rpc("resources/read", {"uri": "meldra://workspace"})["result"]["contents"][0]["text"]
+        assert 'CONTEXT_PreToolUse' in tool['result']['content'][0]['text'] and 'CONTEXT_PostToolUse' in tool['result']['content'][0]['text'], tool
+        assert resource == '     1\tfixture text\n[lines 1-1; truncated=false]', resource
+        assert json.loads(listing) == ['a.txt'], listing
         case.complete()
 
 
@@ -598,6 +611,43 @@ def rejected_text_batch(binary, output):
         case.complete()
 
 
+def busy_admission(binary, output):
+    with cap.Case(binary, output, 'busy-admission', [{'stream_wait': True}, {'text': 'STILL_READY'}]) as case:
+        marker, content = 'REJECTED_BUSY_INPUT', 'REJECTED_ATTACHMENT_CONTENT'
+        (case.workspace / 'private.txt').write_text(content)
+        started = case.directory / 'hook-started'
+        guard = python_hook(f"import json, sys, time; from pathlib import Path\np = json.load(sys.stdin)['prompt']\n"
+                            f"if {marker!r} in p: sys.exit(2)\n"
+                            f"if p == 'slow check': Path({str(started)!r}).touch(); time.sleep(30)")
+        configure(case, {'UserPromptSubmit': groups(guard)})
+        with cap.Interactive(case) as line:
+            line.wait('CAPABILITY_PARTIAL_STREAM')
+            for kind in ('steer', 'queue'):
+                start = len(line.transcript)
+                line.send(f'/{kind} {marker} @private.txt')
+                line.wait('blocked by UserPromptSubmit', after=start)
+            record, = case.audit()
+            denied = [e for e in record['events'] if e['kind'] == 'hook.prompt_blocked']
+            assert [e['data']['kind'] for e in denied] == ['steer', 'queue'], denied
+            assert not [e for e in record['events'] if e['kind'].startswith('control.')], record
+            assert len(case.requests) == 1 and not case.cancelled.is_set()
+            line.send('/queue slow check')
+            deadline = time.monotonic() + 8
+            while not started.exists():
+                assert time.monotonic() < deadline, 'input hook did not start'
+                line.read(0.05)
+            line.send('/stop')
+            assert case.cancelled.wait(8), 'input hook blocked /stop'
+            line.wait('input was not queued')
+            line.send('continue after stop')
+            line.wait('STILL_READY')
+            line.finish()
+        for private in (marker, content):
+            assert private not in json.dumps(case.audit()) and private not in json.dumps(case.requests)
+            assert not any(private.encode() in f.read_bytes() for f in (case.state / 'tasks').rglob('*') if f.is_file())
+        case.complete()
+
+
 def rejected_tui_submission(binary, output):
     with cap.Case(binary, output, 'rejected-tui-submission', [{'text': 'WARMUP_DONE'}, {'text': 'CORRECTION_DONE'}]) as case:
         deny = python_hook("import json, sys\nif json.load(sys.stdin)['prompt'] == 'reject me':\n"
@@ -629,6 +679,7 @@ def main():
         ('runend-observer-and-dispositions', runend_observer_and_dispositions),
         ('stop-validator-and-mcp-serve', stop_validator_and_mcp_serve),
         ('rejected-text-batch', rejected_text_batch),
+        ('busy-admission', busy_admission),
         ('rejected-tui-submission', rejected_tui_submission),
         ('end-diagnostics', end_diagnostics),
         ('denied-resume', denied_resume),

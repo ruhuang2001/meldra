@@ -7,7 +7,7 @@ import (
 	"meldra/internal/provider"
 )
 
-func (a *Agent) runInference(ctx context.Context, input provider.Input, previousResponseID string) (provider.Result, error) {
+func (a *Agent) runInference(ctx context.Context, input provider.Input, previousResponseID string) (inferenceResult, error) {
 	mode, permissions, _ := a.policy.snapshot()
 	tools := make([]provider.Tool, 0, len(a.tools))
 	for _, tool := range a.tools {
@@ -38,12 +38,12 @@ func (a *Agent) runInference(ctx context.Context, input provider.Input, previous
 	if a.projectContext != nil {
 		projectInstructions, err := a.projectContext.Instructions()
 		if err != nil {
-			return provider.Result{}, err
+			return inferenceResult{}, err
 		}
 		instructions += projectInstructions
 		if a.execution != nil {
 			if err := a.execution.persistProjectContext(ctx, a.projectContext, hookInstructions); err != nil {
-				return provider.Result{}, err
+				return inferenceResult{}, err
 			}
 		}
 	}

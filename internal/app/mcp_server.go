@@ -133,7 +133,7 @@ func runMCPServe(ctx context.Context, args []string, input io.Reader, output io.
 			}
 		}
 	}()
-	invoke := func(ctx context.Context, name string, raw json.RawMessage) (tool.Result, error) {
+	readResource := func(ctx context.Context, name string, raw json.RawMessage) (tool.Result, error) {
 		if !operation.TryLock() {
 			return tool.Result{}, ErrWorkspaceBusy
 		}
@@ -142,6 +142,7 @@ func runMCPServe(ctx context.Context, args []string, input io.Reader, output io.
 		if err != nil {
 			return tool.Result{}, err
 		}
+		call.exec.resourceRead = true
 		result, err := call.invoke(ctx, registry, nil)
 		if err == nil && result.Status != tool.Succeeded {
 			err = fmt.Errorf("%s: %s", result.Status, result.Output)
@@ -304,7 +305,7 @@ func runMCPServe(ctx context.Context, args []string, input io.Reader, output io.
 		})
 	}
 	server.AddResource(&mcp.Resource{URI: "meldra://workspace", Name: "workspace", Description: "Bounded listing of workspace files", MIMEType: "text/plain"}, func(ctx context.Context, req *mcp.ReadResourceRequest) (*mcp.ReadResourceResult, error) {
-		result, err := invoke(ctx, "list_files", json.RawMessage(`{"path":null}`))
+		result, err := readResource(ctx, "list_files", json.RawMessage(`{"path":null}`))
 		if err != nil {
 			return nil, err
 		}
@@ -320,7 +321,7 @@ func runMCPServe(ctx context.Context, args []string, input io.Reader, output io.
 		if err != nil {
 			return nil, err
 		}
-		result, err := invoke(ctx, "read_file", raw)
+		result, err := readResource(ctx, "read_file", raw)
 		if err != nil {
 			return nil, err
 		}

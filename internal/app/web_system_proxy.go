@@ -1,6 +1,7 @@
 package app
 
 import (
+	"cmp"
 	"net"
 	"net/netip"
 	"os"
@@ -9,42 +10,43 @@ import (
 )
 
 type systemWebProxy struct {
-	address string
-	bypass  []string
+	http, https string
+	bypass      []string
 }
 
-func resolveWebProxy(configured string) (address, source string, bypass []string) {
+func (p systemWebProxy) display() string {
+	if p.http == p.https {
+		return p.http
+	}
+	return "http=" + cmp.Or(p.http, "direct") + ", https=" + cmp.Or(p.https, "direct")
+}
+
+func resolveWebProxy(configured string) (systemWebProxy, string) {
 	if trimmed := strings.TrimSpace(configured); trimmed != "" {
 		proxy, err := parseWebProxy(trimmed)
 		if err != nil {
-			return "", "", nil
+			return systemWebProxy{}, ""
 		}
-		return proxy, "configured", webEnvironmentBypasses()
+		return systemWebProxy{http: proxy, https: proxy, bypass: webEnvironmentBypasses()}, "configured"
 	}
 	detected := detectSystemWebProxy()
-	if detected.address == "" {
-		return "", "", nil
+	if detected.http == "" && detected.https == "" {
+		return detected, ""
 	}
-	return detected.address, "system", detected.bypass
-}
-
-func webProxyBypasses(runtime webRuntime, host, port string) bool {
-	return hostMatchesBypassPort(host, port, runtime.proxyBypass)
+	return detected, "system"
 }
 
 func webProxyFromEnvironment() systemWebProxy {
-	for _, name := range []string{"HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"} {
-		raw := strings.TrimSpace(os.Getenv(name))
-		if raw == "" {
-			continue
+	address := func(name string) string {
+		for _, key := range []string{name, strings.ToLower(name)} {
+			if proxy, err := parseWebProxy(os.Getenv(key)); err == nil && proxy != "" {
+				return proxy
+			}
 		}
-		proxy, err := parseWebProxy(raw)
-		if err != nil {
-			continue
-		}
-		return systemWebProxy{address: proxy, bypass: webEnvironmentBypasses()}
+		return ""
 	}
-	return systemWebProxy{}
+	all := address("ALL_PROXY")
+	return systemWebProxy{http: cmp.Or(address("HTTP_PROXY"), all), https: cmp.Or(address("HTTPS_PROXY"), all), bypass: webEnvironmentBypasses()}
 }
 
 func webEnvironmentBypasses() []string {
@@ -117,36 +119,28 @@ func hostMatchesPatternPort(host, port, pattern string) bool {
 
 func parseScutilProxy(output string) systemWebProxy {
 	values := make(map[string]string)
-	for _, line := range strings.Split(output, "\n") {
+	for line := range strings.SplitSeq(output, "\n") {
 		key, value, found := strings.Cut(strings.TrimSpace(line), " : ")
-		if !found {
-			if entry := strings.TrimSpace(line); strings.HasPrefix(entry, "ProxyAutoConfigURLString : ") {
-				key, value = "ProxyAutoConfigURLString", strings.TrimPrefix(entry, "ProxyAutoConfigURLString : ")
-				values[key] = value
-			}
-			continue
+		if found {
+			values[key] = value
 		}
-		values[key] = value
 	}
-	for _, scheme := range []string{"HTTPS", "HTTP"} {
+	address := func(scheme string) string {
 		if values[scheme+"Enable"] != "1" || values[scheme+"Proxy"] == "" || values[scheme+"Port"] == "" {
-			continue
+			return ""
 		}
 		port, err := strconv.Atoi(values[scheme+"Port"])
 		if err != nil || port <= 0 || port > 65535 {
-			continue
+			return ""
 		}
 		host := values[scheme+"Proxy"]
-		if strings.Contains(host, "://") {
-			parsed, err := parseWebProxy(host)
-			if err != nil {
-				continue
-			}
-			return systemWebProxy{address: parsed, bypass: scutilExceptions(output)}
+		if !strings.Contains(host, "://") {
+			host = net.JoinHostPort(host, strconv.Itoa(port))
 		}
-		return systemWebProxy{address: net.JoinHostPort(host, strconv.Itoa(port)), bypass: scutilExceptions(output)}
+		proxy, _ := parseWebProxy(host)
+		return proxy
 	}
-	return systemWebProxy{}
+	return systemWebProxy{http: address("HTTP"), https: address("HTTPS"), bypass: scutilExceptions(output)}
 }
 
 func scutilExceptions(output string) []string {

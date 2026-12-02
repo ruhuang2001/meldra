@@ -662,6 +662,14 @@ def approval_correction(binary, output):
 
 def queue_recovery(binary, output):
     with Case(binary, output, 'queue-recovery', [{'stream_wait': True}, {}, {}]) as case:
+        hooks = case.state / 'hooks.json'
+        def context_hook(note):
+            handler = {'type': 'command', 'command': sys.executable, 'args': ['-c',
+                       f"import json, sys\nif 'QUEUED_AFTER_CRASH' in json.load(sys.stdin)['prompt']: print({note!r})"]}
+            dump(hooks, {'hooks': {'UserPromptSubmit': [{'hooks': [handler]}]}})
+            hooks.chmod(0o600)
+
+        context_hook('CONTEXT_BEFORE_CRASH')
         write(case.workspace / 'queued.txt', 'ACCEPTED_QUEUE_SNAPSHOT\n')
         with Interactive(case) as client:
             client.wait('CAPABILITY_PARTIAL_STREAM')
@@ -671,9 +679,10 @@ def queue_recovery(binary, output):
             records = case.audit()
             task_id = records[0]['task']['id']
             received = [event['data'] for event in records[0]['events'] if event['kind'] == 'control.received']
-            assert len(received) == 1, records
+            assert len(received) == 1 and 'CONTEXT_BEFORE_CRASH' not in text(records), records
             client.process.kill()
             client.process.wait(timeout=5)
+        context_hook('CONTEXT_ON_EXPLICIT_RESUME')
         write(case.workspace / 'queued.txt', 'CHANGED_AFTER_ACCEPTANCE\n')
         records = case.audit()
         assert len(case.requests) == 1, 'inspection resumed queued input'
@@ -684,6 +693,7 @@ def queue_recovery(binary, output):
         case.run(['task', 'resume', task_id, '--prompt', '/continue-queue'], label='continue-queue')
         assert len(case.requests) == 3, case.requests
         assert 'QUEUED_AFTER_CRASH' in text(case.requests[2]), case.requests[2]
+        assert 'CONTEXT_ON_EXPLICIT_RESUME' in case.requests[2]['instructions'] and 'CONTEXT_BEFORE_CRASH' not in text(case.requests)
         assert 'ACCEPTED_QUEUE_SNAPSHOT' in text(case.requests[2]) and 'CHANGED_AFTER_ACCEPTANCE' not in text(case.requests[2]), 'queue attachment was reread after acceptance'
         records = case.audit()
         applied = [event['data']['id'] for event in records[0]['events'] if event['kind'] == 'control.applied']
@@ -1098,7 +1108,9 @@ def turn_recovery(binary, output):
             ui.finish()
         record, = case.audit()
         assert [r['status'] for r in record['runs']] == ['failed', 'succeeded'], record['runs']
-        assert len(record['tool_calls']) == 1 and 'Initial controlled request' in text(case.requests[1]['input'])
+        assert not record.get('tool_calls') and 'Initial controlled request' in text(case.requests[1]['input'])
+        assert [e['kind'] for e in record['events'] if e['kind'].startswith('model.')] == [
+            'model.requested', 'model.failed', 'model.requested', 'model.completed']
         case.complete()
 
 

@@ -28,9 +28,7 @@ const deepSeekWebEndpoint = "https://api.deepseek.com/v1/tools/"
 
 type webRuntime struct {
 	fetchBackend, searchBackend, apiKey string
-	proxy                               string
-	proxySource                         string
-	proxyBypass                         []string
+	proxy                               systemWebProxy
 }
 
 func validateWebBackends(fetch, search string) error {
@@ -53,8 +51,8 @@ func (w *Workspace) configureWeb(settings Settings) error {
 	if strings.ContainsAny(settings.DeepSeekAPIKey, "\r\n") {
 		return fmt.Errorf("DEEPSEEK_API_KEY must not contain line breaks")
 	}
-	proxy, proxySource, proxyBypass := resolveWebProxy(settings.WebProxy)
-	w.web = webRuntime{fetchBackend: settings.WebFetchBackend, searchBackend: settings.WebSearchBackend, apiKey: settings.DeepSeekAPIKey, proxy: proxy, proxySource: proxySource, proxyBypass: proxyBypass}
+	proxy, _ := resolveWebProxy(settings.WebProxy)
+	w.web = webRuntime{fetchBackend: settings.WebFetchBackend, searchBackend: settings.WebSearchBackend, apiKey: settings.DeepSeekAPIKey, proxy: proxy}
 	return nil
 }
 
@@ -140,10 +138,6 @@ func publicWebAddress(ip netip.Addr) bool {
 }
 
 func webDialContext(ctx context.Context, network, address string) (net.Conn, error) {
-	return webDialDestination(ctx, network, address, false)
-}
-
-func webDialDestination(ctx context.Context, network, address string, viaProxy bool) (net.Conn, error) {
 	host, port, err := net.SplitHostPort(address)
 	if err != nil {
 		return nil, fmt.Errorf("invalid web destination")
@@ -172,29 +166,32 @@ func webDialDestination(ctx context.Context, network, address string, viaProxy b
 	return nil, fmt.Errorf("web connection failed")
 }
 
-func (w *Workspace) newWebClient() (*http.Client, *http.Transport) {
-	transport := &http.Transport{DialContext: w.webDial, TLSClientConfig: webTLSConfig(), Proxy: nil, DisableKeepAlives: true, TLSHandshakeTimeout: 15 * time.Second, ResponseHeaderTimeout: 30 * time.Second, MaxResponseHeaderBytes: 64 << 10}
-	return &http.Client{Transport: transport, Timeout: 60 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, transport
-}
-
-func (w *Workspace) webDial(ctx context.Context, network, address string) (net.Conn, error) {
-	host, port, err := net.SplitHostPort(address)
-	if err != nil {
-		return nil, fmt.Errorf("invalid web destination")
-	}
-	if w.web.proxy == "" || webProxyBypasses(w.web, host, port) {
-		return webDialDestination(ctx, network, net.JoinHostPort(host, port), false)
-	}
-	if proxyHost, _, err := net.SplitHostPort(w.web.proxy); err == nil && strings.EqualFold(proxyHost, host) {
-		return nil, fmt.Errorf("web target must not be the web proxy itself")
-	}
-	return dialWebProxy(ctx, network, w.web.proxy, host, port)
-}
-
-func (w *Workspace) doWebRequest(client *http.Client, request *http.Request) (*http.Response, error) {
+func (w *Workspace) doWebRequest(request *http.Request) (*http.Response, error) {
 	if err := w.admitOperation(w.ctx); err != nil {
 		return nil, err
 	}
+	proxy := w.web.proxy.http
+	if request.URL.Scheme == "https" {
+		proxy = w.web.proxy.https
+	}
+	dial := webDialContext
+	if proxy != "" {
+		dial = func(ctx context.Context, network, address string) (net.Conn, error) {
+			host, port, err := net.SplitHostPort(address)
+			if err != nil {
+				return nil, fmt.Errorf("invalid web destination")
+			}
+			if hostMatchesBypassPort(host, port, w.web.proxy.bypass) {
+				return webDialContext(ctx, network, address)
+			}
+			if proxyHost, _, _ := net.SplitHostPort(proxy); strings.EqualFold(proxyHost, host) {
+				return nil, fmt.Errorf("web target must not be the web proxy itself")
+			}
+			return dialWebProxy(ctx, network, proxy, host, port)
+		}
+	}
+	transport := &http.Transport{DialContext: dial, TLSClientConfig: webTLSConfig(), DisableKeepAlives: true, TLSHandshakeTimeout: 15 * time.Second, ResponseHeaderTimeout: 30 * time.Second, MaxResponseHeaderBytes: 64 << 10}
+	client := &http.Client{Transport: transport, Timeout: 60 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	var dispatched atomic.Bool
 	trace := &httptrace.ClientTrace{WroteHeaders: func() { dispatched.Store(true) }}
 	response, err := client.Do(request.WithContext(httptrace.WithClientTrace(request.Context(), trace)))
@@ -319,8 +316,6 @@ func (w *Workspace) webFetch(input json.RawMessage) (string, error) {
 		body, _ := json.Marshal(args)
 		return w.deepSeekWeb("fetch", body, args.URL)
 	}
-	client, transport := w.newWebClient()
-	defer transport.CloseIdleConnections()
 	ctx, cancel := context.WithTimeout(w.ctx, 60*time.Second)
 	defer cancel()
 	for redirects := 0; ; redirects++ {
@@ -330,7 +325,7 @@ func (w *Workspace) webFetch(input json.RawMessage) (string, error) {
 		}
 		request.Header.Set("Accept", "text/html, text/plain, application/json, text/*;q=0.8, application/*+json;q=0.8")
 		request.Header.Set("User-Agent", "Meldra web_fetch")
-		response, err := w.doWebRequest(client, request)
+		response, err := w.doWebRequest(request)
 		if err != nil {
 			return "", err
 		}
@@ -444,8 +439,6 @@ func (w *Workspace) webSearch(input json.RawMessage) (string, error) {
 }
 
 func (w *Workspace) deepSeekWeb(operation string, body []byte, target string) (string, error) {
-	client, transport := w.newWebClient()
-	defer transport.CloseIdleConnections()
 	endpoint := deepSeekWebEndpoint + operation
 	request, err := http.NewRequestWithContext(w.ctx, http.MethodPost, endpoint, bytes.NewReader(body))
 	if err != nil {
@@ -454,7 +447,7 @@ func (w *Workspace) deepSeekWeb(operation string, body []byte, target string) (s
 	request.Header.Set("Authorization", "Bearer "+w.web.apiKey)
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("Accept", "application/json")
-	response, err := w.doWebRequest(client, request)
+	response, err := w.doWebRequest(request)
 	if err != nil {
 		return "", err
 	}

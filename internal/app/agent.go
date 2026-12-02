@@ -434,7 +434,7 @@ func (a *Agent) RunTurn(ctx context.Context, userInput string) (err error) {
 	defer a.endControl()
 	ctx = context.WithValue(ctx, controlContextKey{}, a.control)
 	defer func() { a.turnHookContext = "" }()
-	promptHook, hookErr := a.checkSubmittedPrompt(ctx, userInput, resumeRunID)
+	promptHook, hookErr := a.checkSubmittedPrompt(ctx, userInput, resumeRunID, selected)
 	if hookErr != nil {
 		if blocked, ok := errors.AsType[*hookBlockedError](hookErr); ok {
 			return errors.Join(blocked, a.settleSelected("control.cancelled"))
@@ -588,11 +588,23 @@ func (a *Agent) RunTurn(ctx context.Context, userInput string) (err error) {
 		inferCtx, cancelInference := a.inferenceContext(ctx)
 		result, err := a.runInference(inferCtx, input, previousResponseID)
 		cancelInference()
+		response := result.Response
+		if response != nil {
+			if !calibrated && promptBytes > 0 {
+				a.recordPromptCalibration(promptBytes, response.InputTokens)
+				calibrated = true
+			}
+			metrics.InputTokens += response.InputTokens
+			metrics.OutputTokens += response.OutputTokens
+			a.emitMetrics(metrics)
+		}
 		if err != nil {
 			if result.StreamedTextShown {
 				a.finishAssistantStream()
+			} else if result.text != "" {
+				a.emitAssistantMessage(result.text)
 			}
-			partialSaved, saveErr := a.persistPartialStream(result.StreamedText)
+			partialSaved, saveErr := a.persistPartialStream(result.text)
 			if saveErr != nil {
 				return saveErr
 			}
@@ -607,50 +619,8 @@ func (a *Agent) RunTurn(ctx context.Context, userInput string) (err error) {
 			}
 			return err
 		}
-		response := result.Response
-		if response != nil {
-			if !calibrated && promptBytes > 0 {
-				a.recordPromptCalibration(promptBytes, response.InputTokens)
-				calibrated = true
-			}
-			metrics.InputTokens += response.InputTokens
-			metrics.OutputTokens += response.OutputTokens
-		}
-		a.emitMetrics(metrics)
-		if err := provider.Validate(response); err != nil {
-			if result.StreamedTextShown {
-				a.finishAssistantStream()
-			}
-			if _, saveErr := a.persistPartialStream(result.StreamedText); saveErr != nil {
-				return saveErr
-			}
-			return modelFailure{err}
-		}
-		assistantText := response.OutputText()
-		if assistantText == "" {
-			assistantText = result.StreamedText
-		}
+		assistantText := result.text
 		requestedCalls := countToolCalls(response.Output)
-		if a.customProvider && requestedCalls > 0 && response.ID == "" {
-			if result.StreamedTextShown {
-				a.finishAssistantStream()
-			} else if assistantText != "" {
-				a.emitAssistantMessage(assistantText)
-			}
-			if _, saveErr := a.persistPartialStream(assistantText); saveErr != nil {
-				return saveErr
-			}
-			return fmt.Errorf("custom-provider tool response requires a stable response ID")
-		}
-		if requestedCalls == 0 && assistantText == "" {
-			if result.StreamedTextShown {
-				a.finishAssistantStream()
-			}
-			if _, saveErr := a.persistPartialStream(result.StreamedText); saveErr != nil {
-				return saveErr
-			}
-			return fmt.Errorf("response %s completed without assistant output or tool call", response.ID)
-		}
 		previousResponseID = response.ID
 
 		if result.StreamedTextShown {
@@ -746,11 +716,8 @@ func (a *Agent) RunTurn(ctx context.Context, userInput string) (err error) {
 			return a.handleInterruption(true)
 		}
 		if a.customProvider {
-			followUp, err := provider.FollowUp(response.Output, toolResults)
-			if err != nil {
-				return modelFailure{err}
-			}
-			candidate := append(customBaseURLInput, followUp...)
+			candidate := append(customBaseURLInput, result.replay...)
+			candidate = append(candidate, toolResults...)
 			bounded, contextBytes, compacted, err := provider.BoundInput(candidate, a.customTurnInputLimit())
 			if err != nil {
 				message := fmt.Sprintf("This turn reached the custom-provider context limit of %d bytes after older tool outputs were compacted. Workspace state and session context were saved; send \"continue\" to proceed.", a.customTurnInputLimit())

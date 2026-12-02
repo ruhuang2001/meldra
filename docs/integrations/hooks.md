@@ -137,9 +137,11 @@ fields).
   after the hook passes. Disconnecting an MCP client closes its pending reviews.
 - **Prompt checks see the full submitted text.** A prompt that `UserPromptSubmit`
   rejects is not used as the task goal, replayed on resume, or included in
-  compacted conversation history. The same check runs once per live correction
-  (`/steer` or text entered while the TUI is busy). Rejecting a correction
-  leaves the original task in progress. Context from accepted prompt hooks
+  compacted conversation history. Busy `/steer`, `/queue`, and ordinary text in
+  a busy TUI are checked before Meldra saves the input or its file references.
+  A denial leaves the original task running. An accepted input is checked once
+  during live delivery. After a restart, `/continue-queue` checks it again with
+  the current hook before it can reach a model. Context from accepted prompt hooks
   shares a 16,384-byte budget for that turn, including separators.
   Meldra displays the submit hook's rejection reason to the caller but does not
   copy it into the rejection event or the failed run's reason.
@@ -157,7 +159,9 @@ fields).
   and records `declined` with no start timestamp. `PostToolUseFailure` runs only
   for a dispatched operation's known failure — never for denials, cancellations,
   or `unknown` outcomes. Reused ledger replays do not re-trigger tool hooks.
-  A denied MCP resource read returns a protocol error.
+  A denied MCP resource read returns a protocol error. A successful resource
+  read returns the bounded file or directory listing without extra hook context;
+  `tools/call` still includes that context in the tool result.
 - **Bounded `Stop` and committed `RunEnd`.** A `Stop` validator can request at
   most one continuation per turn and can never override explicit user
   cancellation. If continuation exceeds a custom provider's input budget, the

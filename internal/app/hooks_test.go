@@ -136,10 +136,13 @@ case "$input" in *DENIED_CORRECTION*) echo 'not allowed' >&2; exit 2;; *'admitte
 		}
 		switch requests {
 		case 1:
-			for _, text := range []string{denied, allowed} {
-				if err := a.SubmitControl("steer", text); err != nil {
-					t.Fatal(err)
+			for _, kind := range []string{"steer", "queue"} {
+				if _, ok := errors.AsType[*hookBlockedError](a.SubmitControl(kind, denied)); !ok || ctx.Err() != nil {
+					t.Fatalf("%s denial did not preserve active inference", kind)
 				}
+			}
+			if err := a.SubmitControl("steer", allowed); err != nil {
+				t.Fatal(err)
 			}
 			return provider.Result{}, ctx.Err()
 		case 2:
@@ -164,7 +167,7 @@ case "$input" in *DENIED_CORRECTION*) echo 'not allowed' >&2; exit 2;; *'admitte
 		}
 		prompts = append(prompts, p.Prompt)
 	}
-	if !slices.Equal(prompts, []string{"original goal", denied, allowed}) || requests != 2 {
+	if !slices.Equal(prompts, []string{"original goal", denied, denied, allowed}) || requests != 2 {
 		t.Fatalf("prompts=%q requests=%d", prompts, requests)
 	}
 	session, err := loadSessionForResume(paths, a.session.ID)

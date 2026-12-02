@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"time"
 
 	"meldra/internal/provider"
@@ -41,10 +42,49 @@ func (a *Agent) requestBudgets() *task.Budgets {
 		CommandTimeoutSeconds: cmp.Or(a.execution.workspace.commandTimeout, defaultTimeout)}
 }
 
-func (a *Agent) inferRecorded(ctx context.Context, purpose string, request provider.Request, observer provider.Observer) (provider.Result, error) {
+type inferenceResult struct {
+	provider.Result
+	text   string
+	replay provider.Items
+}
+
+func (a *Agent) validateInference(purpose string, result *inferenceResult) error {
+	r := result.Response
+	if err := provider.Validate(r); err != nil {
+		return err
+	}
+	if purpose == "compaction" {
+		var err error
+		result.text, err = a.compactionSummary(result.Result)
+		return err
+	}
+	result.text = cmp.Or(r.OutputText(), result.StreamedText)
+	calls := countToolCalls(r.Output)
+	if calls == 0 && result.text == "" {
+		return fmt.Errorf("response %s completed without assistant output or tool call", r.ID)
+	}
+	if a.customProvider && calls > 0 {
+		if r.ID == "" {
+			return errors.New("custom-provider tool response requires a stable response ID")
+		}
+		var err error
+		result.replay, err = provider.FollowUp(r.Output, nil)
+		return err
+	}
+	return nil
+}
+
+func (a *Agent) inferRecorded(ctx context.Context, purpose string, request provider.Request, observer provider.Observer) (inferenceResult, error) {
 	options := provider.Options{CustomProvider: a.customProvider, IdleTimeout: a.streamIdleTimeout, MaxResponseBytes: a.maxProviderResponseBytes}
-	infer := func() (provider.Result, error) {
-		result, err := a.backend.Infer(ctx, request, options, observer)
+	infer := func() (inferenceResult, error) {
+		raw, err := a.backend.Infer(ctx, request, options, observer)
+		result := inferenceResult{Result: raw, text: raw.StreamedText}
+		if err == nil {
+			err = ctx.Err()
+		}
+		if err == nil {
+			err = a.validateInference(purpose, &result)
+		}
 		if err != nil && ctx.Err() == nil {
 			return result, modelFailure{err}
 		}
@@ -56,13 +96,13 @@ func (a *Agent) inferRecorded(ctx context.Context, purpose string, request provi
 	}
 	m := modelMeasurement{Purpose: purpose}
 	if err := e.event(ctx, "model.requested", "", m); err != nil {
-		return provider.Result{}, err
+		return inferenceResult{}, err
 	}
 	started := time.Now()
 	result, err := infer()
 	m.DurationMS = new(time.Since(started).Milliseconds())
 	kind, status := "model.completed", ""
-	if err != nil || result.Response == nil || result.Response.Status != "completed" {
+	if err != nil {
 		kind, status = "model.failed", "failed"
 		if ctx.Err() != nil {
 			status = "cancelled"
@@ -70,11 +110,8 @@ func (a *Agent) inferRecorded(ctx context.Context, purpose string, request provi
 	} else {
 		r := result.Response
 		m.Proposed = new(countToolCalls(r.Output))
-		if purpose == "turn" && r.Status == "completed" && *m.Proposed > 0 {
-			text := cmp.Or(r.OutputText(), result.StreamedText)
-			if !a.compactionContainsSecret(text) {
-				m.ProposalText = truncateUTF8(text, 2048, "…")
-			}
+		if purpose == "turn" && *m.Proposed > 0 && !a.compactionContainsSecret(result.text) {
+			m.ProposalText = truncateUTF8(result.text, 2048, "…")
 		}
 		for _, item := range r.Output {
 			if item.Type == "function_call" {

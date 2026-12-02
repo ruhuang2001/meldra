@@ -25,10 +25,11 @@ func controlFromContext(ctx context.Context) *turnControl {
 }
 
 type ControlRequest struct {
-	ID         string              `json:"id"`
-	Kind       string              `json:"kind"`
-	Text       string              `json:"text,omitempty"`
-	References []ReferenceSnapshot `json:"references,omitempty"`
+	ID          string              `json:"id"`
+	Kind        string              `json:"kind"`
+	Text        string              `json:"text,omitempty"`
+	References  []ReferenceSnapshot `json:"references,omitempty"`
+	hookContext *string
 }
 
 var errTurnStopped = errors.New("turn stopped by user")
@@ -37,6 +38,10 @@ var ErrNoActiveTurn = errors.New("no active turn; submit the text as a normal me
 
 type turnControl struct {
 	mu              sync.Mutex
+	admissionCtx    context.Context
+	endAdmission    context.CancelFunc
+	promptPayload   hookPayload
+	checking        int
 	active          bool
 	policy          *RuntimePolicy
 	db              *taskstore.Store
@@ -56,55 +61,103 @@ func (a *Agent) initControl() *turnControl {
 }
 
 func (c *turnControl) record(kind string, request ControlRequest) error {
+	if kind == "control.cancelled" {
+		request = ControlRequest{ID: request.ID, Kind: request.Kind}
+	}
+	return c.recordEvent(kind, "", request)
+}
+
+func (c *turnControl) recordEvent(kind, status string, data any) error {
 	if c.db == nil {
 		return nil
 	}
-	raw, err := json.Marshal(request)
+	raw, err := json.Marshal(data)
 	if err != nil {
 		return err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	return c.db.AppendEvent(ctx, c.lease, task.Event{TaskID: c.taskID, RunID: c.runID, Kind: kind, Data: raw})
+	return c.db.AppendEvent(ctx, c.lease, task.Event{TaskID: c.taskID, RunID: c.runID, Kind: kind, Status: status, Data: raw})
 }
 
 func (a *Agent) SubmitControl(kind, text string) error {
+	check, err := a.prepareControl(kind, text)
+	if check != nil {
+		return check()
+	}
+	return err
+}
+
+func (a *Agent) prepareControl(kind, text string) (func() error, error) {
 	if kind == "compact" || kind == "model" || kind == "fork" || kind == "init" {
 		c := a.initControl()
 		c.mu.Lock()
 		defer c.mu.Unlock()
 		if !c.active {
-			return ErrNoActiveTurn
+			return nil, ErrNoActiveTurn
 		}
-		return fmt.Errorf("%s is available only while idle", kind)
+		return nil, fmt.Errorf("%s is available only while idle", kind)
 	}
 	if kind != "steer" && kind != "queue" && kind != "stop" && kind != "mode" {
-		return fmt.Errorf("unknown control %q", kind)
+		return nil, fmt.Errorf("unknown control %q", kind)
 	}
 	if kind == "steer" || kind == "queue" {
 		var err error
 		text, err = a.commands.expand(text)
 		if err != nil {
-			return err
+			return nil, err
 		}
 	}
 	if (kind == "steer" || kind == "queue") && (strings.TrimSpace(text) == "" || len(text) > maxSessionMessageBytes) {
-		return fmt.Errorf("control text must be nonempty and at most %d bytes", maxSessionMessageBytes)
+		return nil, fmt.Errorf("control text must be nonempty and at most %d bytes", maxSessionMessageBytes)
 	}
 	if kind == "mode" && text != "plan" && text != "build" {
-		return fmt.Errorf("mode must be plan or build")
+		return nil, fmt.Errorf("mode must be plan or build")
 	}
 	c := a.initControl()
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if !c.active {
-		return ErrNoActiveTurn
+		return nil, ErrNoActiveTurn
 	}
 	if len(c.pending) >= 32 {
-		return fmt.Errorf("control queue is full")
+		return nil, fmt.Errorf("control queue is full")
 	}
 	r := ControlRequest{ID: taskstore.NewID(), Kind: kind, Text: text}
-	if kind == "steer" || kind == "queue" {
+	if (kind == "steer" || kind == "queue") && a.hooks.has(hookEventUserPromptSubmit) {
+		if len(c.pending)+c.checking >= 32 {
+			return nil, fmt.Errorf("control queue is full")
+		}
+		ctx := c.admissionCtx
+		payload := c.promptPayload
+		payload.Prompt, payload.TurnID, payload.Meldra.RunID = text, c.runID, c.runID
+		c.checking++
+		return func() error {
+			outcome := a.hooks.dispatch(ctx, payload, a.hookDispatchOpts(payload, ""))
+			c.mu.Lock()
+			defer c.mu.Unlock()
+			c.checking--
+			if ctx.Err() != nil {
+				return errors.New("turn ended before the input check finished; input was not queued")
+			}
+			if outcome.blocked {
+				err := c.recordEvent("hook.prompt_blocked", "failed", map[string]string{"turn_id": payload.TurnID, "control_id": r.ID, "kind": kind})
+				if err != nil {
+					c.policy.invalidate()
+					c.cancel(&persistenceError{err})
+					return err
+				}
+				return &hookBlockedError{event: hookEventUserPromptSubmit, reason: outcome.reason}
+			}
+			r.hookContext = new(outcome.additionalContext)
+			return a.enqueueControlLocked(c, r)
+		}, nil
+	}
+	return nil, a.enqueueControlLocked(c, r)
+}
+
+func (a *Agent) enqueueControlLocked(c *turnControl, r ControlRequest) error {
+	if r.Kind == "steer" || r.Kind == "queue" {
 		_, refs, err := a.prepareControlReferences(context.Background(), r)
 		if err != nil {
 			return err
@@ -117,7 +170,7 @@ func (a *Agent) SubmitControl(kind, text string) error {
 		return err
 	}
 	c.pending = append(c.pending, r)
-	if kind != "queue" {
+	if r.Kind != "queue" {
 		c.policy.invalidate()
 		if c.inferenceCancel != nil {
 			c.inferenceCancel()
@@ -126,7 +179,7 @@ func (a *Agent) SubmitControl(kind, text string) error {
 			c.approvalCancel()
 		}
 	}
-	if kind == "stop" || kind == "mode" {
+	if r.Kind == "stop" || r.Kind == "mode" {
 		c.cancel(errTurnStopped)
 	}
 	return nil
@@ -139,6 +192,10 @@ func (a *Agent) beginControl(ctx context.Context, cancel context.CancelCauseFunc
 	c.active = true
 	c.policy = a.policy
 	c.cancel = cancel
+	c.admissionCtx, c.endAdmission = context.WithCancel(ctx)
+	if a.hooks.has(hookEventUserPromptSubmit) {
+		c.promptPayload = a.hookBasePayload(hookEventUserPromptSubmit)
+	}
 	if e := a.execution; e != nil {
 		c.db = e.db
 		c.lease = e.lease
@@ -152,6 +209,7 @@ func (a *Agent) endControl() {
 	c := a.initControl()
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.endAdmission()
 	c.active = false
 	c.cancel = nil
 	c.inferenceCancel = nil
@@ -205,7 +263,7 @@ func (a *Agent) applySteering(ctx context.Context) (string, error) {
 		if r.Kind != "steer" {
 			continue
 		}
-		outcome, err := a.runUserPromptHook(ctx, r.Text)
+		outcome, err := a.checkSubmittedPrompt(ctx, r.Text, "", &r)
 		if err != nil {
 			blocked, ok := errors.AsType[*hookBlockedError](err)
 			if !ok {
