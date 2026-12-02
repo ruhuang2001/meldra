@@ -96,7 +96,7 @@ func (a *Agent) checkSubmittedPrompt(ctx context.Context, prompt, reservedRunID 
 	outcome := a.hooks.dispatch(ctx, payload, a.hookDispatchOpts(""))
 	if outcome.blocked {
 		if a.execution != nil {
-			if err := a.execution.event(ctx, "hook.prompt_blocked", "failed", map[string]string{"reason": truncateSessionMessage(outcome.reason), "turn_id": payload.TurnID}); err != nil {
+			if err := a.execution.event(ctx, "hook.prompt_blocked", "failed", map[string]string{"turn_id": payload.TurnID}); err != nil {
 				return outcome, err
 			}
 		}

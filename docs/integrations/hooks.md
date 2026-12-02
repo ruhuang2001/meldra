@@ -141,6 +141,8 @@ fields).
   (`/steer` or text entered while the TUI is busy). Rejecting a correction
   leaves the original task in progress. Context from accepted prompt hooks
   shares a 16,384-byte budget for that turn, including separators.
+  Meldra displays the submit hook's rejection reason to the caller but does not
+  copy it into the rejection event or the failed run's reason.
   A rejected prompt followed by end-of-input makes text mode exit with an
   error. An interactive user can enter a corrected prompt in the same session.
   On resume, the submit hook receives a reserved `turn_id`. Acceptance creates

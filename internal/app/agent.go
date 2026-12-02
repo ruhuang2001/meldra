@@ -241,6 +241,9 @@ func (a *Agent) Run(ctx context.Context) (runErr error) {
 		if err := a.RunTurn(ctx, userInput); err != nil {
 			if blocked, ok := errors.AsType[*hookBlockedError](err); ok && onlyError(err, blocked) {
 				lastPromptError = err
+				if pending == nil {
+					a.emit(UIEvent{Kind: UIEventStatus, Text: "Prompt blocked"})
+				}
 				a.emitNotice("Prompt blocked by hook: " + sanitizeTerminalText(blocked.reason))
 				continue
 			}

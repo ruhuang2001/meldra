@@ -284,7 +284,11 @@ func (e *taskExecution) finish(ctx context.Context, runErr error) error {
 		reason = ctx.Err().Error()
 	} else if runErr != nil {
 		status = task.RunFailed
-		reason = runErr.Error()
+		if blocked, ok := errors.AsType[*hookBlockedError](runErr); ok && blocked.event == hookEventUserPromptSubmit {
+			reason = "hook.prompt_blocked"
+		} else {
+			reason = runErr.Error()
+		}
 	}
 	if e.paused {
 		status = task.RunInterrupted

@@ -578,11 +578,16 @@ def rejected_text_batch(binary, output):
     with cap.Case(binary, output, "rejected-text-batch", [{}]) as case:
         log = case.directory / "events.jsonl"
         deny = python_hook("import json, sys; p = json.load(sys.stdin)['prompt']; "
-                 "sys.stderr.write('declined prompt'); sys.exit(0 if p == 'accepted' else 2)")
+                 "sys.stderr.write('declined prompt: ' + p); sys.exit(0 if p == 'accepted' else 2)")
         configure(case, {"UserPromptSubmit": groups(deny), "SessionEnd": groups(logger(log))})
-        text = case.chat("check me", label="text", success=False)
-        assert "declined prompt" in (text.stdout + text.stderr)
+        marker = 'DENIED_SAMPLE_NOT_FOR_HISTORY'
+        text = case.chat(marker, label="text", success=False)
+        assert 'declined prompt: ' + marker in (text.stdout + text.stderr)
         assert not case.requests
+        record, = case.audit()
+        assert any(e['kind'] == 'hook.prompt_blocked' for e in record['events'])
+        assert record['runs'][0]['status'] == 'failed'
+        assert marker not in json.dumps(record), 'rejected text persisted in task history'
         with cap.Interactive(case) as client:
             client.wait("declined prompt")
             client.send("accepted")
@@ -590,6 +595,24 @@ def rejected_text_batch(binary, output):
             client.finish()
         assert [row["reason"] for row in read_jsonl(log)] == ["error", "completed"]
         assert len(case.requests) == 1 and "accepted" in json.dumps(case.requests[0]["input"])
+        case.complete()
+
+
+def rejected_tui_submission(binary, output):
+    with cap.Case(binary, output, 'rejected-tui-submission', [{'text': 'WARMUP_DONE'}, {'text': 'CORRECTION_DONE'}]) as case:
+        deny = python_hook("import json, sys\nif json.load(sys.stdin)['prompt'] == 'reject me':\n"
+                          "    print('fixture denial', file=sys.stderr)\n    sys.exit(2)")
+        configure(case, {'UserPromptSubmit': groups(deny)})
+        with cap.Interactive(case, terminal=True) as tui:
+            tui.wait('WARMUP_DONE')
+            tui.wait('Ready', after=tui.transcript.index(b'WARMUP_DONE'))
+            tui.send('reject me')
+            tui.wait('fixture denial')
+            tui.send('corrected request')
+            tui.wait('CORRECTION_DONE')
+            tui.finish()
+        assert len(case.requests) == 2 and 'corrected request' in json.dumps(case.requests[-1]['input'])
+        assert 'reject me' not in json.dumps(case.requests)
         case.complete()
 
 
@@ -606,6 +629,7 @@ def main():
         ('runend-observer-and-dispositions', runend_observer_and_dispositions),
         ('stop-validator-and-mcp-serve', stop_validator_and_mcp_serve),
         ('rejected-text-batch', rejected_text_batch),
+        ('rejected-tui-submission', rejected_tui_submission),
         ('end-diagnostics', end_diagnostics),
         ('denied-resume', denied_resume),
         ('stop-budget', stop_budget),
