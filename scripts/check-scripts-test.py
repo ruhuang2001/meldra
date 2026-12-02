@@ -8,6 +8,8 @@ import sys
 import tempfile
 import unittest
 
+from test_rsi import NightlyTest
+
 if not __debug__:
     raise SystemExit('Verification requires assertions; unset PYTHONOPTIMIZE and do not use -O.')
 

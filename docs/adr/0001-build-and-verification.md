@@ -30,6 +30,12 @@ Use file-backed child output so surviving descendants cannot keep a capture pipe
 
 Stage new files when capturing patches. Failed attempts retain partial diffs as evidence and are excluded from predictions. A successful attempt may produce an empty patch.
 
+The [RSI nightly](../engineering/development.md#report-only-rsi-nightly) is a maintainer job outside the foreground agent. A timer pins the evaluation harness independently of the local `main` commit it builds; a candidate can change a temporary agent instruction, not the oracle or the checkout. Paired baseline repeats measure run-to-run variation. Offline controls establish that the harness can distinguish a fix from a false success, not that a model improved. Even an `accept` verdict only writes a report.
+
+The opt-in [rolling campaign](../engineering/development.md#rolling-rsi-campaign-maintainers-only) uses the same fixtures but publishes an experimental commit **before** measuring it. Pin the original remote base so a later attempt cannot hide an original failure by comparing only against its predecessor. Score archives of the actual base and head, not a patch reconstructed from a proposal. A changed head has no verdict; a partially measured head has no green status. The campaign date names the branch, whereas the local calendar day bounds spending and work admission. Checkpoint the pending commit before publishing and reconcile the branch and PR on restart. A stopped campaign does not reopen its PR; a maintainer owns the merge.
+
+[SWE-Gym discovery](../engineering/development.md#swe-gym-20-discovery-issues-per-batch) is a source of improvement hypotheses, not the final test. Select batches before measuring outcomes and reuse the same immutable inputs across revisions. Keep the grader outside the generating worker and its keys and test data off the inference path. Repeated exposure to discovery issues can improve their scores without improving other projects; reserve Verified for a separate evaluation after the candidate is frozen.
+
 ## Provider examples
 
 Examples use placeholders for the model and endpoint. The remote example assumes Responses API compatibility and keeps the API key in the credentials file. See [provider configuration](../reference/configuration.md).
