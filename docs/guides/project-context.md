@@ -41,6 +41,8 @@ files, and unsupported binary references are rejected before the model sees them
 another match it cannot return. Exactly `max_results` matches can be a complete
 result. If the output budget prevents another hit from fitting, the final note
 names the output limit and counts only the hits actually returned.
+If directories were searched but could not be recorded for scoped `AGENTS.md`
+instructions, a separate project context warning does not mark the hits as truncated.
 
 ### Attach an image
 

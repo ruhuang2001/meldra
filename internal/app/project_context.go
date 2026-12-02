@@ -323,7 +323,7 @@ func (w *Workspace) readReferenceFile(path string, limit int, binary bool) ([]by
 	return data, nil
 }
 
-func (e *taskExecution) persistProjectContext(ctx context.Context, p *ProjectContext) error {
+func (e *taskExecution) persistProjectContext(ctx context.Context, p *ProjectContext, hookInstructions string) error {
 	if e.db == nil {
 		return nil
 	}
@@ -338,7 +338,7 @@ func (e *taskExecution) persistProjectContext(ctx context.Context, p *ProjectCon
 	if err != nil {
 		return e.recordingError(ctx, err)
 	}
-	return e.event(ctx, "context.snapshot", "", map[string]any{"digest": snapshot.Digest, "artifact": ref})
+	return e.event(ctx, "context.snapshot", "", map[string]any{"digest": snapshot.Digest, "artifact": ref, "hook_context_sha256": digest([]byte(hookInstructions))})
 }
 
 func runContextCommand(ctx context.Context, args []string, out io.Writer) error {

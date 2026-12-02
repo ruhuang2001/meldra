@@ -64,7 +64,9 @@ To revise a judgment, add feedback. The latest outcome for the request and the l
    meldra observe compare CASE_ID BASE_RUN CANDIDATE_RUN
    ```
 
-`compare` reads the two existing reports. It rejects mismatched controls. A failed, unverified, or newly rework-dependent candidate gets no speed or efficiency delta; incomplete call review gets no avoidable-step delta. Repeat on other cases, including ones the baseline already gets right, before adopting a change. The CLI never updates Meldra for you.
+`compare` reads the two existing reports. It rejects mismatched controls, including differences in the `SessionStart` and `UserPromptSubmit` context sent in model instructions. Meldra records a digest of that context, including when it is empty. Older runs without the digest are still readable but cannot be used for comparison. Extra tool rounds with unchanged hook context do not disqualify a candidate.
+
+A failed, unverified, or newly rework-dependent candidate gets no speed or efficiency delta; incomplete call review gets no avoidable-step delta. Repeat on other cases, including ones the baseline already gets right, before adopting a change. The CLI never updates Meldra for you.
 
 ## Keep reports local
 

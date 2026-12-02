@@ -1022,6 +1022,19 @@ def request_review(binary, output):
         different = attempt('different-fixture')
         mismatched = case.run(['observe', 'compare', case_id, first['run_id'], different['run_id']], success=False)
         assert 'not comparable' in mismatched.stderr and len(case.requests) == 8
+        case.env['MELDRA_EVAL_FIXTURE_SHA256'] = fixture
+        hook = {'type': 'command', 'command': 'printf PRIVATE_HOOK_CONTEXT'}
+        hooks = case.state / 'hooks.json'
+        dump(hooks, {'hooks': {'UserPromptSubmit': [{'hooks': [hook]}]}})
+        hooks.chmod(0o600)
+        case.steps.extend(candidate)
+        changed = attempt('different-hook-context')
+        assert 'PRIVATE_HOOK_CONTEXT' in case.requests[-1]['instructions']
+        assert (case.workspace / 'result.txt').read_bytes() == b'OK'
+        step = next(s['step'] for s in changed['steps'] if s['kind'] == 'tool.finished' and s['name'] == 'edit_file')
+        mark(changed, step, 'first-pass', 'Checked result.txt bytes.', '--case', case_id)
+        mismatch = case.run(['observe', 'compare', case_id, first['run_id'], changed['run_id']], success=False)
+        assert 'not comparable' in mismatch.stderr and 'hook context' in mismatch.stderr and not mismatch.stdout
         case.complete()
 
 

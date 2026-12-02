@@ -104,6 +104,7 @@ type requestReport struct {
 	Approvals            []observedApproval `json:"approvals,omitempty"`
 	Processes            []observedProcess  `json:"processes,omitempty"`
 	initialContext       string
+	hookContexts         []string
 	rawLargestOutputTool string
 	inputs               []string
 }
@@ -210,12 +211,18 @@ func inspectRequest(ctx context.Context, db *taskstore.Store, h *taskstore.Histo
 				r.Request = input.Request
 			}
 		case "context.snapshot":
-			if r.initialContext == "" {
-				var d struct{ Digest string }
-				if err := json.Unmarshal(e.Data, &d); err != nil {
-					return r, err
-				}
+			var d struct {
+				Digest      string
+				HookContext string `json:"hook_context_sha256"`
+			}
+			if err := json.Unmarshal(e.Data, &d); err != nil {
+				return r, err
+			}
+			if len(r.hookContexts) == 0 {
 				r.initialContext = d.Digest
+			}
+			if n := len(r.hookContexts); n == 0 || r.hookContexts[n-1] != d.HookContext {
+				r.hookContexts = append(r.hookContexts, d.HookContext)
 			}
 		case "request.references":
 			var d struct {

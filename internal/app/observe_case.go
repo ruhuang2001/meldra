@@ -173,6 +173,14 @@ func compareCase(ctx context.Context, paths ConfigPaths, db *taskstore.Store, ca
 	if err != nil {
 		return err
 	}
+	if len(base.hookContexts) == 0 || !slices.Equal(base.hookContexts, candidate.hookContexts) {
+		return errors.New("not comparable: missing or different recorded hook context")
+	}
+	for _, hash := range base.hookContexts {
+		if !observationDigest(hash) {
+			return errors.New("not comparable: hook context digest is missing or invalid; rerun both builds with hook context recording")
+		}
+	}
 	a, b := base.Config, candidate.Config
 	if a.FixtureSHA256 != c.Fixture || b.FixtureSHA256 != c.Fixture || base.Request != c.Input || candidate.Request != c.Input ||
 		!observationDigest(base.initialContext) || base.initialContext != candidate.initialContext || a.ApprovedPlanDigest != b.ApprovedPlanDigest ||

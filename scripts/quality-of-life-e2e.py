@@ -37,6 +37,18 @@ def search(binary, output):
         case.complete()
 
 
+def search_context_limit(binary, output):
+    call = ('search_files', {'path': '.', 'query': 'needle', 'max_results': 11})
+    with cap.Case(binary, output, 'search-context-limit', [{'calls': [call]}, {}]) as case:
+        for i in range(1025):
+            cap.write(case.workspace / f'd{i:04d}' / 'item', 'needle\n' if i < 11 else 'other\n')
+        case.chat(flags=['--mode', 'plan'])
+        result, = [item['output'] for item in case.requests[-1]['input'] if item.get('type') == 'function_call_output']
+        assert result.count(':1:needle\n') == 11 and 'not recorded as project context' in result, result
+        assert '[truncated search:' not in result, result
+        case.complete()
+
+
 def titles(binary, output):
     with cap.Case(binary, output, 'session-title', [{}, {}]) as case:
         prompt = '标题' * 35
@@ -63,7 +75,7 @@ def main():
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=False)
     report = {'passed': False, 'scenarios': []}
-    for name, scenario in [('regex-search', search), ('session-title', titles)]:
+    for name, scenario in [('regex-search', search), ('search-context-limit', search_context_limit), ('session-title', titles)]:
         result = {'name': name, 'passed': False}
         try:
             scenario(args.binary.resolve(), args.output.resolve())

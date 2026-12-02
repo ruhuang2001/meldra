@@ -34,6 +34,7 @@ func (a *Agent) runInference(ctx context.Context, input provider.Input, previous
 	if a.session != nil && a.session.ContextCompaction != nil {
 		instructions += compactedSummaryInstruction(a.session.Summary)
 	}
+	hookInstructions := a.hookContextInstructions()
 	if a.projectContext != nil {
 		projectInstructions, err := a.projectContext.Instructions()
 		if err != nil {
@@ -41,12 +42,12 @@ func (a *Agent) runInference(ctx context.Context, input provider.Input, previous
 		}
 		instructions += projectInstructions
 		if a.execution != nil {
-			if err := a.execution.persistProjectContext(ctx, a.projectContext); err != nil {
+			if err := a.execution.persistProjectContext(ctx, a.projectContext, hookInstructions); err != nil {
 				return provider.Result{}, err
 			}
 		}
 	}
-	instructions += a.hookContextInstructions()
+	instructions += hookInstructions
 	return a.inferRecorded(ctx, "turn", provider.Request{Model: a.modelName(), Instructions: instructions, Input: input, PreviousResponseID: previousResponseID, Tools: tools},
 		provider.Observer{Status: func(text string) { a.emit(UIEvent{Kind: UIEventStatus, Text: text}) }, Text: a.emitAssistantDelta, FilterText: sanitizeTerminalText})
 }

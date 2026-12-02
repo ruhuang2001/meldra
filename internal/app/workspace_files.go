@@ -492,7 +492,7 @@ func (w *Workspace) searchFiles(raw json.RawMessage) (string, error) {
 	if stopReason != "" {
 		limits = append(limits, stopReason)
 	}
-	if len(limits) > 0 || longLines > 0 || len(contextSkipped) > 0 {
+	if len(limits) > 0 || longLines > 0 {
 		fmt.Fprintf(&out, "[truncated search: %d results from %d files after %s", hits, filesScanned, time.Since(started).Round(time.Millisecond))
 		if len(limits) > 0 {
 			fmt.Fprintf(&out, "; stopped at the %s", strings.Join(limits, " and "))
@@ -500,10 +500,10 @@ func (w *Workspace) searchFiles(raw json.RawMessage) (string, error) {
 		if longLines > 0 {
 			fmt.Fprintf(&out, "; %d lines longer than %d KiB were not searched", longLines, maxLineBytes>>10)
 		}
-		if len(contextSkipped) > 0 {
-			fmt.Fprintf(&out, "; %d directories were not recorded as project context, so a scoped AGENTS.md below them may be missing until read_project_context lists the affected paths", len(contextSkipped))
-		}
 		out.WriteString("]\n")
+	}
+	if len(contextSkipped) > 0 {
+		fmt.Fprintf(&out, "[project context warning: %d directories were not recorded as project context; scoped AGENTS.md instructions may be missing]\n", len(contextSkipped))
 	}
 	return capText(out.String()), nil
 }
