@@ -4,6 +4,7 @@ import http.client
 import json
 from pathlib import Path
 import runpy
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -520,8 +521,11 @@ class NightlyTest(unittest.TestCase):
         self.assertTrue(any('>/tmp/patch' in s and '| head' not in s for s in seen))
 
     def test_installer_cleans_plist_on_bootstrap_failure_and_rejects_dirty_harness(self):
-        installer = runpy.run_path(str(Path(__file__).with_name('install-rsi-nightly.py')))
         with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)/'repo'
+            scripts = shutil.copytree(Path(__file__).resolve().parent, repo/'scripts')
+            (repo/'.git').mkdir()
+            installer = runpy.run_path(str(scripts/'install-rsi-nightly.py'))
             home = Path(tmp)/'home'
             home.mkdir()
             def fake_run(cmd, **kwargs):
