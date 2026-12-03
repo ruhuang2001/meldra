@@ -771,7 +771,7 @@ func newChatRuntime(
 		session.hasSavedRevision = false
 	}
 	store = newTaskSessionStore(paths)
-	backend, err := provider.Connect(provider.Connection{APIKey: settings.APIKey, BaseURL: settings.BaseURL, Protocol: provider.Protocol(settings.ProviderAPI)})
+	backend, err := provider.Connect(provider.Connection{APIKey: settings.APIKey, BaseURL: settings.BaseURL, Protocol: provider.Protocol(settings.ProviderAPI), Choices: &workspace.protocolChoices})
 	if err != nil {
 		return nil, err
 	}
@@ -856,7 +856,7 @@ func newChatRuntime(
 		workspace:  workspace,
 		session:    session,
 		resume:     options.Resume != "",
-		config:     task.Config{Model: settings.Model, Provider: providerIdentity(settings.BaseURL), ProviderAPI: string(backend.Protocol()), Workspace: workspace.root},
+		config:     task.Config{Model: settings.Model, Provider: providerIdentity(settings.BaseURL), ProviderAPI: settings.ProviderAPI, Workspace: workspace.root},
 		hooks:      hooks,
 		hookStatus: func(text string) { agent.emit(UIEvent{Kind: UIEventStatus, Text: text}) },
 		hookNotify: func(text string) { agent.emitNotice(text) },
@@ -1032,11 +1032,9 @@ func effectiveSettings(settings Settings) (Settings, error) {
 	if err := validateProviderBaseURL(settings.BaseURL, settings.AllowInsecureBaseURL); err != nil {
 		return Settings{}, err
 	}
-	protocol, err := provider.ParseProtocol(settings.ProviderAPI)
-	if err != nil {
+	if _, err := provider.ParseProtocol(settings.ProviderAPI); err != nil {
 		return Settings{}, err
 	}
-	settings.ProviderAPI = string(protocol)
 	if err := validateCompactionConfig(settings.CompactKeepMessages, settings.CompactThresholdPercent, settings.MaxTurnContextBytes); err != nil {
 		return Settings{}, err
 	}
@@ -1166,8 +1164,8 @@ Configuration:
   Meldra reads ~/.meldra/config.toml and ~/.meldra/credentials.env by default.
   Set MELDRA_HOME to use another configuration directory. OPENAI_* environment
   variables override file values. Meldra never automatically loads a project's .env.
-  Set provider_api in config.toml or MELDRA_PROVIDER_API to responses (default)
-  or chat-completions. The base URL is the API root, not the endpoint path.
+  Leave provider_api unset to try Responses first. Set it or MELDRA_PROVIDER_API
+  to responses or chat-completions to pin the API. Use the API root as the base URL.
   A resumed session's /model choice and saved token window override global settings;
   config show reports global configuration, not a saved session's effective model.
 `

@@ -54,6 +54,9 @@ is `scripts/fixtures/stream-json-v1.json`; see the
 errors, and cancellation through Go regressions and a real-binary loopback E2E.
 **Unreleased:** the same suite checks Chat Completions streams, JSON replies,
 pre-output fallback, partial output persistence and rejection of unsafe tool batches.
+The automatic and environment-override scenarios record the exact HTTP paths:
+an explicit rejection adds one Responses request before the Chat tool loop; a
+pinned Chat protocol adds none.
 Run `python3 scripts/provider-compat-e2e.py --binary dist/meldra --output /tmp/meldra-provider-check`
 for the dedicated compatibility scenarios and retained wire/ledger evidence.
 

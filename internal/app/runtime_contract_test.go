@@ -89,7 +89,7 @@ func TestStreamTextIsRetainedInCustomToolReplay(t *testing.T) {
 		return &scriptedResponseStream{events: []responses.ResponseStreamEventUnion{{Type: "response.completed", Response: streamedCompletedResponse(t, "finished")}}}
 	}}
 	a, _ := recordedAgent(t, client, nil)
-	a.customProvider = true
+	a.useCustomFixture()
 	if err := a.RunTurn(t.Context(), "inspect"); err != nil {
 		t.Fatal(err)
 	}
@@ -309,7 +309,6 @@ func TestPlanSavedBeforeCancellationKeepsKnownSuccess(t *testing.T) {
 
 func TestCustomCallReplayUsesResponseIdentity(t *testing.T) {
 	a, paths := recordedAgent(t, nil, nil)
-	a.customProvider = true
 	effects := 0
 	a.registry, _ = tool.New([]ToolDefinition{{Name: "count", Function: func(context.Context, json.RawMessage) (string, error) { effects++; return "done", nil }}})
 	call := []provider.OutputItem{{Type: "function_call", CallID: "call_0", Name: "count", Arguments: `{}`}}
@@ -320,7 +319,7 @@ func TestCustomCallReplayUsesResponseIdentity(t *testing.T) {
 		{provider.ProtocolResponses, "response-1"}, {provider.ProtocolResponses, "response-2"}, {provider.ProtocolResponses, "response-2"},
 		{provider.ProtocolChatCompletions, "response-2"}, {provider.ProtocolChatCompletions, "response-2"},
 	} {
-		a.protocol = round.protocol
+		a.backend = statelessFixture{protocol: round.protocol}
 		if err := a.execution.begin(t.Context(), "count"); err != nil {
 			t.Fatal(err)
 		}
@@ -345,7 +344,7 @@ func TestCustomResponseWithoutIdentityDoesNotRunTools(t *testing.T) {
 		response.ID = ""
 		return provider.Result{Response: response}, nil
 	}), []ToolDefinition{{Name: "effect", Function: func(context.Context, json.RawMessage) (string, error) { effects++; return "ran", nil }}})
-	a.customProvider = true
+	a.useCustomFixture()
 	if err := a.RunTurn(t.Context(), "inspect"); err == nil || effects != 0 {
 		t.Fatalf("missing response identity executed: effects=%d error=%v", effects, err)
 	}
@@ -353,7 +352,7 @@ func TestCustomResponseWithoutIdentityDoesNotRunTools(t *testing.T) {
 
 func TestCustomReplayPreservesLegacyProviderScope(t *testing.T) {
 	a, paths := recordedAgent(t, nil, nil)
-	a.customProvider = true
+	a.useCustomFixture()
 	effects := 0
 	a.registry, _ = tool.New([]ToolDefinition{{Name: "count", Function: func(context.Context, json.RawMessage) (string, error) { effects++; return "done", nil }}})
 	call := []provider.OutputItem{{Type: "function_call", CallID: "legacy-call", Name: "count", Arguments: `{}`}}

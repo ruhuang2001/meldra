@@ -52,7 +52,7 @@ func (a *Agent) steeringContext(ctx context.Context, correction string) (string,
 		}
 	}
 	b.WriteString(correction)
-	if !a.customProvider {
+	if a.capabilities().PreviousResponse {
 		measured := b.Len()
 		if a.session != nil && a.session.ContextCompaction != nil {
 			measured += len(compactedSummaryInstruction(a.session.Summary))

@@ -226,7 +226,6 @@ func TestAgentStreamsDeltasToUIEvents(t *testing.T) {
 	var events []UIEvent
 	var output bytes.Buffer
 	agent := Agent{
-		customProvider: true,
 		getUserMessage: userMessages("reply"),
 		output:         &output,
 		events: UIEventSinkFunc(func(event UIEvent) {
@@ -235,6 +234,7 @@ func TestAgentStreamsDeltasToUIEvents(t *testing.T) {
 			return stream
 		}},
 	}
+	agent.useCustomFixture()
 
 	if err := agent.Run(context.Background()); err != nil {
 		t.Fatal(err)
@@ -345,7 +345,6 @@ func TestAgentReconstructsGatewayOutputItemsAfterToolCall(t *testing.T) {
 	toolCalls := 0
 	var events []UIEvent
 	agent := Agent{
-		customProvider: true,
 		getUserMessage: userMessages("use the tool"),
 		tools: []ToolDefinition{{Name: "echo", Function: func(context.Context, json.RawMessage) (string, error) {
 			toolCalls++
@@ -362,6 +361,7 @@ func TestAgentReconstructsGatewayOutputItemsAfterToolCall(t *testing.T) {
 			return stream
 		}},
 	}
+	agent.useCustomFixture()
 
 	if err := agent.Run(context.Background()); err != nil {
 		t.Fatal(err)
@@ -393,7 +393,6 @@ func TestAgentReplaysFullToolContextForCustomBaseURL(t *testing.T) {
 	}
 	var params []responses.ResponseNewParams
 	agent := Agent{
-		customProvider: true,
 		getUserMessage: userMessages("use the tool"),
 		tools: []ToolDefinition{{Name: "echo", Function: func(context.Context, json.RawMessage) (string, error) {
 			return "ok", nil
@@ -403,6 +402,7 @@ func TestAgentReplaysFullToolContextForCustomBaseURL(t *testing.T) {
 			return stream
 		}},
 	}
+	agent.useCustomFixture()
 
 	if err := agent.Run(context.Background()); err != nil {
 		t.Fatal(err)
@@ -449,7 +449,6 @@ func TestAgentRejectsEmptyCustomToolFollowUpWithoutRetry(t *testing.T) {
 	toolCalls := 0
 	var params []responses.ResponseNewParams
 	agent := Agent{
-		customProvider: true,
 		getUserMessage: userMessages("use the tool"),
 		tools: []ToolDefinition{{Name: "echo", Function: func(context.Context, json.RawMessage) (string, error) {
 			toolCalls++
@@ -460,6 +459,7 @@ func TestAgentRejectsEmptyCustomToolFollowUpWithoutRetry(t *testing.T) {
 			return stream
 		}},
 	}
+	agent.useCustomFixture()
 
 	err := agent.Run(context.Background())
 	if err == nil || !strings.Contains(err.Error(), "without assistant output or tool call") {
@@ -530,7 +530,6 @@ func TestAgentStreamsForCustomBaseURL(t *testing.T) {
 		{Type: "response.completed", Response: streamedCompletedResponse(t, "streamed reply")},
 	}}
 	agent := Agent{
-		customProvider: true,
 		getUserMessage: userMessages("reply"),
 		output:         &bytes.Buffer{}, backend: &provider.Client{CreateStream: func(context.Context, responses.ResponseNewParams) provider.Stream {
 			streamCalled = true
@@ -541,6 +540,7 @@ func TestAgentStreamsForCustomBaseURL(t *testing.T) {
 				return nil, nil
 			}},
 	}
+	agent.useCustomFixture()
 
 	if err := agent.Run(context.Background()); err != nil {
 		t.Fatal(err)
@@ -577,7 +577,7 @@ func TestAgentStreamsFromCustomResponseSSEEndpoint(t *testing.T) {
 	client := openai.NewClient(option.WithAPIKey("test-key"), option.WithBaseURL(server.URL))
 	var output bytes.Buffer
 	agent := NewAgent(provider.New(&client), userMessages("reply"), nil)
-	agent.customProvider = true
+	agent.useCustomFixture()
 	agent.output = &output
 	if err := agent.Run(context.Background()); err != nil {
 		t.Fatal(err)
@@ -622,7 +622,7 @@ func TestAgentStreamsFromCustomSSEEndpointWithoutContentType(t *testing.T) {
 	client := openai.NewClient(option.WithAPIKey("test-key"), option.WithBaseURL(server.URL))
 	firstDelta := make(chan struct{}, 1)
 	agent := NewAgent(provider.New(&client), userMessages("reply"), nil)
-	agent.customProvider = true
+	agent.useCustomFixture()
 	agent.events = UIEventSinkFunc(func(event UIEvent) {
 		if event.Kind == UIEventAssistantDelta {
 			select {
@@ -664,19 +664,18 @@ func TestAgentFallsBackForCustomBaseURLWhenStreamingIsUnsupported(t *testing.T) 
 	streamCalled := 0
 	responseCalled := 0
 	stream := &scriptedResponseStream{err: &openai.Error{StatusCode: http.StatusBadRequest, Message: "streaming is not supported"}}
-	agent := Agent{
-		customProvider: true, backend: &provider.Client{CreateStream: func(context.Context, responses.ResponseNewParams) provider.Stream {
-			streamCalled++
-			return stream
-		},
-			CreateResponse: func(context.Context, responses.ResponseNewParams) (*responses.Response, error) {
-				if !stream.closed {
-					t.Fatal("stream was not closed before non-streaming fallback")
-				}
-				responseCalled++
-				return &response, nil
-			}},
-	}
+	client := &provider.Client{CreateStream: func(context.Context, responses.ResponseNewParams) provider.Stream {
+		streamCalled++
+		return stream
+	},
+		CreateResponse: func(context.Context, responses.ResponseNewParams) (*responses.Response, error) {
+			if !stream.closed {
+				t.Fatal("stream was not closed before non-streaming fallback")
+			}
+			responseCalled++
+			return &response, nil
+		}}
+	agent := Agent{backend: statelessFixture{client, provider.ProtocolResponses}}
 
 	for range 2 {
 		result, err := agent.runInference(context.Background(), provider.Input{}, "")
@@ -690,7 +689,7 @@ func TestAgentFallsBackForCustomBaseURLWhenStreamingIsUnsupported(t *testing.T) 
 	if streamCalled != 1 || responseCalled != 2 {
 		t.Fatalf("stream calls = %d, response calls = %d", streamCalled, responseCalled)
 	}
-	if !agent.backend.(*provider.Client).StreamingUnsupported() {
+	if !client.StreamingUnsupported() {
 		t.Fatal("unsupported stream capability was not remembered")
 	}
 }
@@ -712,7 +711,7 @@ func TestAgentUsesOneRequestWhenCustomEndpointReturnsJSONForStream(t *testing.T)
 	client := openai.NewClient(option.WithAPIKey("test-key"), option.WithBaseURL(server.URL))
 	var output bytes.Buffer
 	agent := NewAgent(provider.New(&client), userMessages("reply"), nil)
-	agent.customProvider = true
+	agent.useCustomFixture()
 	agent.output = &output
 	if err := agent.Run(context.Background()); err != nil {
 		t.Fatal(err)
@@ -756,7 +755,7 @@ func TestAgentNormalizesPrettyPrintedJSONForStream(t *testing.T) {
 	client := openai.NewClient(option.WithAPIKey("test-key"), option.WithBaseURL(server.URL))
 	var output bytes.Buffer
 	agent := NewAgent(provider.New(&client), userMessages("reply"), nil)
-	agent.customProvider = true
+	agent.useCustomFixture()
 	agent.output = &output
 	if err := agent.Run(context.Background()); err != nil {
 		t.Fatal(err)
@@ -783,7 +782,7 @@ func TestAgentDoesNotRetryOversizedProviderResponse(t *testing.T) {
 
 	client := openai.NewClient(option.WithAPIKey("test-key"), option.WithBaseURL(server.URL))
 	agent := NewAgent(provider.New(&client), userMessages("reply"), nil)
-	agent.customProvider = true
+	agent.useCustomFixture()
 	agent.maxProviderResponseBytes = limit
 	err := agent.Run(context.Background())
 	var limitErr *provider.ResponseLimitError
@@ -811,7 +810,7 @@ func TestAgentNormalizesEscapableJSONWithoutExpandingResponseBudget(t *testing.T
 	client := openai.NewClient(option.WithAPIKey("test-key"), option.WithBaseURL(server.URL))
 	var output bytes.Buffer
 	agent := NewAgent(provider.New(&client), userMessages("reply"), nil)
-	agent.customProvider = true
+	agent.useCustomFixture()
 	agent.maxProviderResponseBytes = limit
 	agent.output = &output
 	if err := agent.Run(context.Background()); err != nil {
@@ -854,7 +853,7 @@ func TestAgentFallsBackWhenCustomEndpointRejectsStreamingJSON(t *testing.T) {
 	client := openai.NewClient(option.WithAPIKey("test-key"), option.WithBaseURL(server.URL))
 	var output bytes.Buffer
 	agent := NewAgent(provider.New(&client), userMessages("reply"), nil)
-	agent.customProvider = true
+	agent.useCustomFixture()
 	agent.output = &output
 
 	if err := agent.Run(context.Background()); err != nil {
@@ -872,21 +871,20 @@ func TestAgentDoesNotFallbackForTransientCustomStreamError(t *testing.T) {
 	t.Setenv("OPENAI_BASE_URL", "https://provider.example/v1")
 	want := context.DeadlineExceeded
 	stream := &scriptedResponseStream{err: want}
-	agent := Agent{
-		customProvider: true, backend: &provider.Client{CreateStream: func(context.Context, responses.ResponseNewParams) provider.Stream {
-			return stream
-		},
-			CreateResponse: func(context.Context, responses.ResponseNewParams) (*responses.Response, error) {
-				t.Fatal("transient stream error must not be retried")
-				return nil, nil
-			}},
-	}
+	client := &provider.Client{CreateStream: func(context.Context, responses.ResponseNewParams) provider.Stream {
+		return stream
+	},
+		CreateResponse: func(context.Context, responses.ResponseNewParams) (*responses.Response, error) {
+			t.Fatal("transient stream error must not be retried")
+			return nil, nil
+		}}
+	agent := Agent{backend: statelessFixture{client, provider.ProtocolResponses}}
 
 	_, err := agent.runInference(context.Background(), provider.Input{}, "")
 	if !errors.Is(err, want) {
 		t.Fatalf("stream error = %v, want %v", err, want)
 	}
-	if agent.backend.(*provider.Client).StreamingUnsupported() {
+	if client.StreamingUnsupported() {
 		t.Fatal("transient stream error disabled streaming")
 	}
 }
@@ -897,7 +895,6 @@ func TestAgentDoesNotFallbackAfterCustomStreamBegins(t *testing.T) {
 		{Type: "response.output_text.delta", Delta: "partial"},
 	}, err: errors.New("connection dropped")}
 	agent := Agent{
-		customProvider: true,
 		getUserMessage: userMessages("reply"), backend: &provider.Client{CreateStream: func(context.Context, responses.ResponseNewParams) provider.Stream {
 			return stream
 		},
@@ -906,6 +903,7 @@ func TestAgentDoesNotFallbackAfterCustomStreamBegins(t *testing.T) {
 				return nil, nil
 			}},
 	}
+	agent.useCustomFixture()
 
 	err := agent.Run(context.Background())
 	if !errors.Is(err, stream.err) {

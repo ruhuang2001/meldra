@@ -72,7 +72,6 @@ func TestMCPImageResultsThroughAgent(t *testing.T) {
 				t.Fatal(err)
 			}
 			a.tools = []ToolDefinition{{Name: "mcp__test__shot", Parameters: map[string]any{"type": "object"}, Function: w.bindTool(func(raw json.RawMessage) (string, error) { return w.callMCP(cs, "test", "shot", nil, schema, raw) })}}
-			a.customProvider = custom
 			wires := make(chan []byte, 1)
 			endpoint := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				wire, _ := io.ReadAll(r.Body)
@@ -119,6 +118,9 @@ func TestMCPImageResultsThroughAgent(t *testing.T) {
 				}
 				return provider.Result{Response: finishResponse()}, nil
 			})
+			if custom {
+				a.useCustomFixture()
+			}
 			if err := a.RunTurn(t.Context(), "inspect screenshot"); err != nil {
 				t.Fatal(err)
 			}

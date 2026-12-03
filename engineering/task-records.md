@@ -155,8 +155,9 @@ scope. Recovery pages unknown calls and reads only their approvals; the context
 query decodes at most the most recent 30 tool calls and 10 managed processes.
 Inspection can open an existing store without resolving execution lock paths.
 
-**Unreleased:** New Runs record `provider_api` alongside the sanitized provider
-URL. Chat Completions replay scopes include the protocol so the two APIs can
+**Unreleased:** New Runs record an explicit `provider_api` alongside the sanitized
+provider URL; an unset protocol stays absent. `model.completed` records the actual
+protocol, including when it was selected automatically. Chat Completions replay scopes include the protocol so the two APIs can
 share a base URL without treating unrelated tool calls as the same call.
 Existing Responses replay identities do not change.
 

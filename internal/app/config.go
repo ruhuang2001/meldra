@@ -1,6 +1,7 @@
 package app
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -44,7 +45,6 @@ const defaultConfigTemplate = `# Meldra configuration.
 #
 # model = "gpt-5.6-luna"
 # base_url = "https://api.openai.com/v1"
-# provider_api = "responses"
 # allow_insecure_base_url = false
 # max_provider_response_bytes = 33554432
 # max_custom_turn_input_bytes = 4194304
@@ -371,7 +371,7 @@ func ConfigShowData(paths ConfigPaths, settings Settings) ConfigShow {
 		CredentialsFile:          paths.CredentialsFile,
 		Model:                    settings.Model,
 		BaseURL:                  settings.BaseURL,
-		ProviderAPI:              settings.ProviderAPI,
+		ProviderAPI:              cmp.Or(settings.ProviderAPI, "auto"),
 		AllowInsecureBaseURL:     settings.AllowInsecureBaseURL,
 		MaxProviderResponseBytes: settings.MaxProviderResponseBytes,
 		MaxCustomTurnInputBytes:  settings.MaxCustomTurnInputBytes,

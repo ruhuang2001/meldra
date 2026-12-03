@@ -78,7 +78,7 @@ func TestSteeringReferencesAppearOnceAndKeepAcceptedSnapshots(t *testing.T) {
 					w = a.execution.workspace
 					w.projectContext = NewProjectContext(w)
 				}
-				a.projectContext, a.customProvider = w.projectContext, custom
+				a.projectContext = w.projectContext
 				a.output = io.Discard
 				contents := map[string]string{
 					"original.txt": "ORIGINAL_SNAPSHOT_" + strings.Repeat("o", 32<<10-18),
@@ -124,6 +124,9 @@ func TestSteeringReferencesAppearOnceAndKeepAcceptedSnapshots(t *testing.T) {
 					}
 					return provider.Result{Response: finishResponse()}, nil
 				})
+				if custom {
+					a.useCustomFixture()
+				}
 				provided := false
 				a.getUserMessage = func() (string, bool) {
 					if provided {

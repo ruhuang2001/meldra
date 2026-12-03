@@ -336,7 +336,7 @@ func (w *Workspace) sampleMCP(ctx context.Context, server string, p *mcp.CreateM
 	if settings.APIKey == "" {
 		return nil, fmt.Errorf("sampling provider is not configured")
 	}
-	backend, err := provider.Connect(provider.Connection{APIKey: settings.APIKey, BaseURL: settings.BaseURL, Protocol: provider.Protocol(settings.ProviderAPI)})
+	backend, err := provider.Connect(provider.Connection{APIKey: settings.APIKey, BaseURL: settings.BaseURL, Protocol: provider.Protocol(settings.ProviderAPI), Choices: &w.protocolChoices})
 	if err != nil {
 		return nil, err
 	}

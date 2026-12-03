@@ -3,13 +3,25 @@ title: "Providers"
 description: "Choose a model API and connect Meldra to OpenAI, a compatible remote provider, or a local model server."
 ---
 
-Meldra uses `POST /v1/responses` by default. Existing configurations need no changes.
+Released versions of Meldra use `POST /v1/responses`.
 
-**Unreleased — Chat Completions:** If your endpoint serves `POST /v1/chat/completions`,
-set `provider_api = "chat-completions"` in `config.toml`. To try it for one run,
-set `MELDRA_PROVIDER_API=chat-completions` instead. `base_url` is the API root
-(usually ending in `/v1`), **not** the full request URL. Meldra doesn't auto-detect
-the protocol or switch APIs on error. `meldra config show` prints the selection.
+**Unreleased — automatic selection:** Set the model, key, and `base_url`; leave
+`provider_api` out. Meldra sends the actual request to Responses first. If the
+service explicitly rejects that endpoint (for example, `Unknown endpoint: POST
+/v1/responses`) before any output or stream event, Meldra tries
+`POST /v1/chat/completions` **once** at the same API root. There is no discovery
+request. Later requests to the same service and model use the successful protocol
+for the rest of the running session. Starting or resuming in a new process starts
+selection again; Meldra never writes the choice to your configuration.
+
+A plain `404 Not Found` does **not** trigger fallback: it can also mean the model
+is missing. Authentication errors, rate limits, timeouts, and interrupted streams
+are returned without resending. If you know the server only serves Chat
+Completions, pin `provider_api = "chat-completions"` in `config.toml` to skip
+Responses altogether. Pin `"responses"` to use only Responses. For a process
+override, set `MELDRA_PROVIDER_API=chat-completions` or `MELDRA_PROVIDER_API=responses`.
+`meldra config show` prints `auto` or the explicit setting. In both modes, use
+the API root (usually ending in `/v1`) as `base_url`, **not** the full request URL.
 
 Choose a model and endpoint that support function tools and their results;
 a text-only chat endpoint is not enough. Anthropic Messages is not supported.
@@ -26,8 +38,8 @@ base_url = "http://127.0.0.1:8080/v1"
 allow_insecure_base_url = true
 ```
 
-For a Chat Completions server, add `provider_api = "chat-completions"` to the
-example above, or start with the [Chat Completions template](https://github.com/ruhuang2001/meldra/blob/main/config/examples/local-chat-completions.toml).
+To pin Chat Completions instead of negotiating, use the
+[Chat Completions template](https://github.com/ruhuang2001/meldra/blob/main/config/examples/local-chat-completions.toml).
 
 Set `OPENAI_API_KEY` in that home's private `credentials.env`. Meldra requires a
 nonempty key; for an unauthenticated loopback server only, use an explicit dummy
@@ -113,7 +125,10 @@ native server-side chain grows. Use the idle command to compact deliberately.
 Meldra requests streamed replies. If an endpoint explicitly rejects streaming
 before sending any events, Meldra can request a nonstreaming reply instead.
 Chat Completions also requests token counts; if only that option is rejected,
-Meldra keeps streaming without it. It never resends an interrupted partial
+Meldra can keep streaming without it. These retries do not extend the single
+Chat Completions attempt during protocol selection. If that attempt fails because
+the server rejects streaming or token counts, pin Chat Completions to enable
+its normal streaming fallback. Meldra never resends an interrupted partial
 stream. Complete JSON replies also work. Malformed replies and missing tool identities
 fail closed. Responses replay can carry opaque protocol reasoning transiently,
 but credentials and raw reasoning do not enter durable session or task records.

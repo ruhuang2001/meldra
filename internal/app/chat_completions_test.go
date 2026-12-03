@@ -19,12 +19,26 @@ import (
 func TestConfigProviderAPIRoundTripAndEnvOverride(t *testing.T) {
 	t.Setenv(ProviderAPIEnv, "")
 	defaults, err := effectiveSettings(Settings{})
-	if err != nil || defaults.ProviderAPI != "responses" {
+	if err != nil || defaults.ProviderAPI != "" {
 		t.Fatalf("default provider_api = %q, err=%v", defaults.ProviderAPI, err)
 	}
 	paths, err := ConfigPathsForHome(filepath.Join(t.TempDir(), "meldra-home"))
 	if err != nil {
 		t.Fatal(err)
+	}
+	if err := InitializeConfig(paths); err != nil {
+		t.Fatal(err)
+	}
+	for _, save := range []bool{false, true} {
+		if save {
+			if err := SaveConfig(paths, Config{Model: "local"}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		loaded, err := LoadSettings(paths)
+		if err != nil || loaded.ProviderAPI != "" || ConfigShowData(paths, loaded).ProviderAPI != "auto" {
+			t.Fatalf("generated config pinned provider_api = %q, error %v", loaded.ProviderAPI, err)
+		}
 	}
 	cfg := Config{
 		Model:                "local-chat",
@@ -139,7 +153,7 @@ func TestChatCompletionsRuntimeToolLoopSessionAndResume(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer runtime.mcp.close()
-	if !runtime.agent.customProvider {
+	if runtime.agent.capabilities().PreviousResponse {
 		t.Fatal("chat completions runtime must use stateless customProvider history")
 	}
 	if err := runtime.agent.Run(t.Context()); err != nil {

@@ -25,8 +25,10 @@ Approved commands run as your user; Meldra is not an operating-system sandbox.
 Requires macOS or Linux (`amd64` or `arm64`) and an OpenAI API key or compatible
 Responses API provider.
 
-**Unreleased:** To use a tool-capable Chat Completions endpoint instead, set
-`provider_api = "chat-completions"` in `~/.meldra/config.toml`. See [Providers](docs/reference/providers.md).
+**Unreleased:** Leave `provider_api` unset to use Responses first and try Chat
+Completions if the server explicitly rejects the Responses endpoint. To use only
+Chat Completions, set `provider_api = "chat-completions"` in `~/.meldra/config.toml`.
+See [Providers](docs/reference/providers.md) for examples and fallback rules.
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/ruhuang2001/meldra/main/scripts/install.sh | sh

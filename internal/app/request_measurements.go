@@ -18,14 +18,15 @@ type proposedTool struct {
 }
 
 type modelMeasurement struct {
-	Purpose      string         `json:"purpose,omitempty"`
-	ResponseID   string         `json:"response_id,omitempty"`
-	ProposalText string         `json:"proposal_text,omitempty"`
-	DurationMS   *int64         `json:"duration_ms,omitempty"`
-	InputTokens  int64          `json:"input_tokens,omitzero"`
-	OutputTokens int64          `json:"output_tokens,omitzero"`
-	Proposed     *int           `json:"proposed_calls,omitempty"`
-	Proposals    []proposedTool `json:"proposal_sample,omitempty"`
+	Purpose      string            `json:"purpose,omitempty"`
+	ProviderAPI  provider.Protocol `json:"provider_api,omitempty"`
+	ResponseID   string            `json:"response_id,omitempty"`
+	ProposalText string            `json:"proposal_text,omitempty"`
+	DurationMS   *int64            `json:"duration_ms,omitempty"`
+	InputTokens  int64             `json:"input_tokens,omitzero"`
+	OutputTokens int64             `json:"output_tokens,omitzero"`
+	Proposed     *int              `json:"proposed_calls,omitempty"`
+	Proposals    []proposedTool    `json:"proposal_sample,omitempty"`
 }
 
 func providerCallHash(id string) string {
@@ -63,19 +64,22 @@ func (a *Agent) validateInference(purpose string, result *inferenceResult) error
 	if calls == 0 && result.text == "" {
 		return fmt.Errorf("response %s completed without assistant output or tool call", r.ID)
 	}
-	if a.customProvider && calls > 0 {
+	if caps := a.capabilities(); !caps.PreviousResponse && calls > 0 {
 		if r.ID == "" {
 			return errors.New("custom-provider tool response requires a stable response ID")
 		}
 		var err error
-		result.replay, err = a.protocol.FollowUp(r.Output, nil)
+		result.replay, err = caps.Protocol.FollowUp(r.Output, nil)
 		return err
 	}
 	return nil
 }
 
 func (a *Agent) inferRecorded(ctx context.Context, purpose string, request provider.Request, observer provider.Observer) (inferenceResult, error) {
-	options := provider.Options{CustomProvider: a.customProvider, IdleTimeout: a.streamIdleTimeout, MaxResponseBytes: a.maxProviderResponseBytes}
+	options := provider.Options{CustomProvider: !a.capabilities().PreviousResponse, IdleTimeout: a.streamIdleTimeout, MaxResponseBytes: a.maxProviderResponseBytes}
+	if purpose == "turn" {
+		options.MaxReplayBytes = a.customTurnInputLimit()
+	}
 	infer := func() (inferenceResult, error) {
 		raw, err := a.backend.Infer(ctx, request, options, observer)
 		result := inferenceResult{Result: raw, text: raw.StreamedText}
@@ -108,6 +112,7 @@ func (a *Agent) inferRecorded(ctx context.Context, purpose string, request provi
 			status = "cancelled"
 		}
 	} else {
+		m.ProviderAPI = a.capabilities().Protocol
 		r := result.Response
 		m.Proposed = new(countToolCalls(r.Output))
 		if purpose == "turn" && *m.Proposed > 0 && !a.compactionContainsSecret(result.text) {

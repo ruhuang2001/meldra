@@ -11,6 +11,7 @@ import (
 	"math/big"
 	"net/http"
 	"reflect"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -54,8 +55,7 @@ type Result struct {
 
 type Inference interface {
 	Infer(context.Context, Request, Options, Observer) (Result, error)
-	Protocol() Protocol
-	SupportsPreviousResponse() bool
+	Capabilities(model string) Capabilities
 }
 type Tool struct {
 	Name        string
@@ -76,6 +76,8 @@ type Options struct {
 	CustomProvider   bool
 	IdleTimeout      time.Duration
 	MaxResponseBytes int64
+	MaxReplayBytes   int
+	singleAttempt    bool
 }
 
 type Observer struct {
@@ -92,10 +94,11 @@ type Client struct {
 	streamUnsupported bool
 }
 
-func New(client *openai.Client) *Client          { return &Client{sdk: client} }
-func (c *Client) StreamingUnsupported() bool     { return c.streamUnsupported }
-func (c *Client) SupportsPreviousResponse() bool { return !c.customEndpoint }
-func (c *Client) Protocol() Protocol             { return ProtocolResponses }
+func New(client *openai.Client) *Client      { return &Client{sdk: client} }
+func (c *Client) StreamingUnsupported() bool { return c.streamUnsupported }
+func (c *Client) Capabilities(string) Capabilities {
+	return Capabilities{Protocol: ProtocolResponses, PreviousResponse: !c.customEndpoint}
+}
 
 func (c *Client) Infer(ctx context.Context, request Request, options Options, observer Observer) (Result, error) {
 	params := responses.ResponseNewParams{Model: request.Model, Instructions: openai.String(request.Instructions), Input: request.Input.responsesInput()}
@@ -613,7 +616,7 @@ func normalizeJSONNumbers(value any) any {
 }
 
 func (a *invocation) fallbackFromUnsupportedStream(ctx context.Context, params responses.ResponseNewParams, result wireResult, streamErr error) (wireResult, error) {
-	if !a.customProvider || result.StreamedTextShown || a.createResponse == nil {
+	if ctx.Err() != nil || !a.customProvider || result.StreamHadEvent || a.createResponse == nil {
 		return result, streamErr
 	}
 	response, err := a.createResponse(ctx, params)
@@ -624,13 +627,22 @@ func (a *invocation) fallbackFromUnsupportedStream(ctx context.Context, params r
 	return wireResult{Response: response}, nil
 }
 
+var streamRejection = regexp.MustCompile(`^(?:(?:stream|streaming)(?: is)? (?:unsupported|not (?:supported|available|allowed|implemented))|unsupported (?:streaming|stream))(?: (?:by|on|for) this (?:model|endpoint|server))?[.!]?$`)
+
 func isUnsupportedStreamError(err error) bool {
 	apiErr, ok := errors.AsType[*openai.Error](err)
-	if !ok || apiErr.StatusCode < 400 || apiErr.StatusCode >= 500 {
+	if !ok || apiErr.StatusCode != http.StatusBadRequest && apiErr.StatusCode != http.StatusUnprocessableEntity {
 		return false
 	}
-	message := strings.ToLower(apiErr.Message + " " + apiErr.RawJSON())
-	return strings.Contains(message, "stream") && (strings.Contains(message, "unsupported") || strings.Contains(message, "not supported") || strings.Contains(message, "not allowed") || strings.Contains(message, "not available"))
+	switch apiErr.Code {
+	case "", "unsupported", "unsupported_value", "unsupported_parameter", "stream_unsupported":
+	default:
+		return false
+	}
+	if apiErr.Param == "stream" && (apiErr.Code == "unsupported_parameter" || apiErr.Code == "unsupported_value") {
+		return true
+	}
+	return (apiErr.Param == "" || apiErr.Param == "stream") && streamRejection.MatchString(strings.ToLower(strings.TrimSpace(apiErr.Message)))
 }
 
 type ResponseLimitError struct {
@@ -712,16 +724,19 @@ func (r *providerResponseLimitReadCloser) Read(buffer []byte) (int, error) {
 }
 
 func normalizeNonSSEStreamingResponseWithLimit(limit int64) option.Middleware {
-	return normalizeJSONStream(limit, func(raw []byte) io.Reader {
+	return normalizeJSONStream(limit, func(raw []byte) (io.Reader, error) {
+		if len(raw) <= routeDetailLimit && bytes.Contains(raw, []byte(`"error"`)) && rejectedRouteBody(raw, http.StatusOK) {
+			return nil, errResponsesEndpointUnsupported
+		}
 		return io.MultiReader(
 			strings.NewReader("event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":"),
 			&jsonCompactReader{source: bytes.NewReader(raw)},
 			strings.NewReader("}\n\n"),
-		)
+		), nil
 	})
 }
 
-func normalizeJSONStream(limit int64, convert func([]byte) io.Reader) option.Middleware {
+func normalizeJSONStream(limit int64, convert func([]byte) (io.Reader, error)) option.Middleware {
 	return func(request *http.Request, next option.MiddlewareNext) (*http.Response, error) {
 		response, err := next(request)
 		if err != nil || response == nil || response.Body == nil || response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices || strings.HasPrefix(strings.ToLower(response.Header.Get("Content-Type")), "text/event-stream") {
@@ -760,7 +775,11 @@ func normalizeJSONStream(limit int64, convert func([]byte) io.Reader) option.Mid
 			response.Body = io.NopCloser(bytes.NewReader(responseBody))
 			return response, nil
 		}
-		response.Body = io.NopCloser(convert(trimmed))
+		stream, err := convert(trimmed)
+		if err != nil {
+			return response, err
+		}
+		response.Body = io.NopCloser(stream)
 		response.Header.Set("Content-Type", "text/event-stream")
 		response.ContentLength = -1
 		return response, nil

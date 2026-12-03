@@ -71,7 +71,7 @@ func TestSteeringAfterFirstPersistedWriteInvalidatesRemainingBatch(t *testing.T)
 			const correction = "Keep the first completed file; create corrected.txt and skip the other original files."
 			a, paths := recordedAgent(t, nil, nil)
 			w := a.execution.workspace
-			a.workspace, w.policy, a.customProvider = w, a.policy, custom
+			a.workspace, w.policy = w, a.policy
 			requests, corrections := 0, 0
 			a.backend = inferenceFunc(func(ctx context.Context, request provider.Request, options provider.Options, _ provider.Observer) (provider.Result, error) {
 				requests++
@@ -116,6 +116,9 @@ func TestSteeringAfterFirstPersistedWriteInvalidatesRemainingBatch(t *testing.T)
 					return provider.Result{}, nil
 				}
 			})
+			if custom {
+				a.useCustomFixture()
+			}
 			a.events = UIEventSinkFunc(func(event UIEvent) {
 				if event.Kind != UIEventToolFinished || event.Name != "edit_file" || corrections != 0 {
 					return
@@ -161,7 +164,7 @@ func TestSteeringCannotContinueBatchAfterUnknownEffect(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			a, paths := recordedAgent(t, nil, nil)
 			w := a.execution.workspace
-			a.workspace, w.policy, a.customProvider = w, a.policy, custom
+			a.workspace, w.policy = w, a.policy
 			requests, effects, corrections := 0, 0, 0
 			a.tools = append(a.tools, ToolDefinition{Name: "uncertain_external", Function: func(ctx context.Context, _ json.RawMessage) (string, error) {
 				effects++
@@ -181,6 +184,9 @@ func TestSteeringCannotContinueBatchAfterUnknownEffect(t *testing.T) {
 					steeringEdit("second", "second.txt", "STALE_SECOND_EFFECT"),
 					steeringEdit("third", "third.txt", "STALE_THIRD_EFFECT"))}, nil
 			})
+			if custom {
+				a.useCustomFixture()
+			}
 			a.events = UIEventSinkFunc(func(event UIEvent) {
 				if event.Kind != UIEventToolFinished || event.Name != "uncertain_external" {
 					return

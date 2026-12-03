@@ -85,8 +85,11 @@ history or resuming an unrelated prompt does not execute them automatically.
 conversion, streaming fallback, response-size limits, idle watchdogs and gateway
 compatibility. Clients are serial conversation objects and must not be shared
 between concurrent agents. **Unreleased:** Chat Completions always rebuilds
-local history; only native Responses can continue by response ID. Clients expose
-the selected protocol and continuation capability without exposing SDK types.
+local history; only native Responses can continue by response ID. The provider
+owns Responses-first negotiation and exposes protocol and continuation capabilities
+for the current model. The app uses them for context budgets and tool replay,
+including the first tool call after fallback. Explicit protocol choices bypass
+negotiation. See [provider streaming and continuation](../docs/adr/0003-provider-streams.md).
 
 Provider-owned continuation items preserve protocol metadata, including opaque
 fields required for replay. They are in-memory conversation inputs, not a

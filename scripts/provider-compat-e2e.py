@@ -115,6 +115,7 @@ def chat_scenario(binary, output, mode):
     with cap.Case(binary, output, mode) as case:
         case.server.shutdown()
         case.server.server_close()
+        paths = []
 
         class Handler(http.server.BaseHTTPRequestHandler):
             def log_message(self, *_):
@@ -122,10 +123,18 @@ def chat_scenario(binary, output, mode):
 
             def do_POST(self):
                 try:
-                    assert self.path == '/v1/chat/completions', self.path
                     request = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
                     case.requests.append(request)
-                    index = len(case.requests)
+                    paths.append(self.path)
+                    if mode == 'auto-stream-tools' and paths == ['/v1/responses']:
+                        assert request['model'] == 'compat-fixture' and 'Read the fixture' in request['input'] and request['tools'], request
+                        self.send_response(404)
+                        self.send_header('Content-Type', 'application/json')
+                        self.end_headers()
+                        self.wfile.write(b'{"error":{"message":"Unknown endpoint: POST /v1/responses"}}')
+                        return
+                    assert self.path == '/v1/chat/completions', self.path
+                    index = paths.count('/v1/chat/completions')
                     assert not request.get('previous_response_id'), request
                     if mode == 'chat-fallback' and index == 1:
                         assert request['stream'] is True
@@ -149,7 +158,7 @@ def chat_scenario(binary, output, mode):
                             self.wfile.write(('data: ' + cap.text(chunk) + '\n\n').encode())
                         self.wfile.flush()
                         return
-                    if mode == 'chat-stream-tools':
+                    if mode in ('chat-stream-tools', 'auto-stream-tools', 'env-stream-tools'):
                         assert request['stream'] is True
                         self.send_response(200)
                         self.send_header('Content-Type', 'text/event-stream')
@@ -222,9 +231,15 @@ def chat_scenario(binary, output, mode):
 
         case.server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Handler)
         threading.Thread(target=case.server.serve_forever, daemon=True).start()
+        selection = 'provider_api="chat-completions"\n'
+        if mode == 'auto-stream-tools':
+            selection = ''
+        elif mode == 'env-stream-tools':
+            selection = 'provider_api="responses"\n'
+            case.env['MELDRA_PROVIDER_API'] = 'chat-completions'
         cap.write(
             case.state / 'config.toml',
-            f'model="compat-fixture"\nbase_url="http://127.0.0.1:{case.server.server_port}/v1"\nprovider_api="chat-completions"\nallow_insecure_base_url=true\n',
+            f'model="compat-fixture"\nbase_url="http://127.0.0.1:{case.server.server_port}/v1"\n{selection}allow_insecure_base_url=true\n',
         ).chmod(0o600)
         cap.write(case.workspace / 'fixture.txt', 'PROVIDER_FIXTURE\n')
         failing = mode in ('chat-partial-error', 'chat-missing-id', 'chat-duplicate-call-id', 'chat-length-truncated')
@@ -245,13 +260,16 @@ def chat_scenario(binary, output, mode):
             assert not measurement.get('proposal_sample'), measurement
         else:
             assert 'CHAT_COMPAT_COMPLETE' in result.stdout, result.stdout
-            assert len(case.requests) == (3 if mode == 'chat-fallback' else 2), case.requests
+            first = ['/v1/responses'] if mode == 'auto-stream-tools' else []
+            assert paths == first + ['/v1/chat/completions'] * (3 if mode == 'chat-fallback' else 2), paths
             record, = case.audit()
-            assert record['runs'][0]['config'].get('provider_api') == 'chat-completions', record['runs'][0]
+            assert record['runs'][0]['config'].get('provider_api') == (None if first else 'chat-completions'), record['runs'][0]
+            assert [e['data']['provider_api'] for e in record['events'] if e['kind'] == 'model.completed'] == ['chat-completions'] * 2, record['events']
             assert [call['name'] for call in record['tool_calls']] == ['read_file'], record
             snapshots = list((case.state / 'tasks/sessions').glob('*.json'))
             assert not json.loads(snapshots[0].read_text()).get('previous_response_id')
         assert not case.errors, case.errors
+        cap.dump(case.directory / 'request-paths.json', paths)
 
 
 def main():
@@ -262,7 +280,7 @@ def main():
     args.output.mkdir(parents=True, exist_ok=False)
     report = {'passed': False, 'scenarios': []}
     responses_modes = ('json-stream-response', 'hosted-search', 'fallback', 'partial-error', 'missing-id', 'duplicate-call-id')
-    chat_modes = ('chat-stream-tools', 'chat-json-stream', 'chat-fallback', 'chat-partial-error', 'chat-missing-id', 'chat-duplicate-call-id', 'chat-length-truncated')
+    chat_modes = ('chat-stream-tools', 'chat-json-stream', 'chat-fallback', 'chat-partial-error', 'chat-missing-id', 'chat-duplicate-call-id', 'chat-length-truncated', 'auto-stream-tools', 'env-stream-tools')
     for mode in responses_modes + chat_modes:
         result = {'name': mode, 'passed': False}
         try:

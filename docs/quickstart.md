@@ -52,8 +52,9 @@ meldra config
 <Note>
 Using a local model server? See [Providers](./reference/providers.md) for the
 loopback HTTP rules and a setup that keeps it separate from your main configuration.
-**Unreleased:** for a tool-capable Chat Completions server, set
-`provider_api = "chat-completions"` in `config.toml`. Otherwise Meldra uses Responses.
+**Unreleased:** Leave `provider_api` unset for automatic selection. Meldra tries
+Responses first. To skip straight to a known Chat Completions endpoint, set
+`provider_api = "chat-completions"` in `config.toml`.
 </Note>
 
 ## 3. Start a session

@@ -17,8 +17,11 @@ The local and OpenAI-compatible TOML examples in
 use placeholder model names and provider URLs. Set both values for your server,
 and store its key in `credentials.env`.
 
-**Unreleased:** `provider_api` selects `responses` (default) or `chat-completions`.
-`MELDRA_PROVIDER_API` overrides the file value. Use the same `base_url` format for
+**Unreleased:** Omit `provider_api` for automatic selection (shown as `auto` by
+`meldra config show`). Meldra tries Responses first and remembers a successful
+choice per service and model for the running session. Set `provider_api` to
+`responses` or `chat-completions` to lock it. `MELDRA_PROVIDER_API` overrides
+the file value. Use the same `base_url` format for
 both: the API root without `/responses` or `/chat/completions`. See [Providers](./providers.md)
 for local and remote examples. Chat Completions uses the custom-provider replay
 budget even on OpenAI's default host.

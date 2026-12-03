@@ -106,10 +106,11 @@ func TestConnectCapabilitiesAndProtocolValidation(t *testing.T) {
 			if err != nil {
 				return
 			}
-			if got := backend.SupportsPreviousResponse(); got != tc.wantPrevResp {
+			caps := backend.Capabilities("model")
+			if got := caps.PreviousResponse; got != tc.wantPrevResp {
 				t.Errorf("SupportsPreviousResponse = %t, want %t", got, tc.wantPrevResp)
 			}
-			if got := backend.Protocol().ReplayReasoning(); got != tc.wantReplayReas {
+			if got := caps.Protocol.ReplayReasoning(); got != tc.wantReplayReas {
 				t.Errorf("ReplayReasoning = %t, want %t", got, tc.wantReplayReas)
 			}
 		})
@@ -220,7 +221,8 @@ func TestChatCompletionsStreamingTextToolsUsageAndReplay(t *testing.T) {
 		t.Fatalf("tool strictness mismatch: fn0=%v fn1=%v", fn0, fn1)
 	}
 
-	replay, err := backend.Protocol().FollowUp(res1.Response.Output, Items{
+	protocol := backend.Capabilities("m").Protocol
+	replay, err := protocol.FollowUp(res1.Response.Output, Items{
 		ToolOutput("call_a", "a.txt"),
 		ToolContent("call_b", []tool.ContentPart{
 			{Text: "contents"},
@@ -231,7 +233,7 @@ func TestChatCompletionsStreamingTextToolsUsageAndReplay(t *testing.T) {
 		t.Fatal(err)
 	}
 	history := append(UserItems("Inspect the repo"), replay...)
-	bounded, size, _, err := backend.Protocol().BoundInput(history, 1<<20)
+	bounded, size, _, err := protocol.BoundInput(history, 1<<20)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -231,7 +231,7 @@ func TestMissingResponseIdentitySavesPartialStream(t *testing.T) {
 		response.ID = ""
 		return provider.Result{Response: response, StreamedText: "partial explanation", StreamedTextShown: true, ReceivedTextDelta: true}, nil
 	}), nil)
-	a.customProvider = true
+	a.useCustomFixture()
 	sink := &followupEvents{}
 	a.events = sink
 	if err := a.RunTurn(t.Context(), "inspect"); err == nil {
@@ -260,7 +260,7 @@ func TestMissingResponseIdentityDisplaysNonstreamedText(t *testing.T) {
 		response.Text = "explanation without deltas"
 		return provider.Result{Response: response}, nil
 	}), nil)
-	a.customProvider = true
+	a.useCustomFixture()
 	sink := &followupEvents{}
 	a.events = sink
 	if err := a.RunTurn(t.Context(), "inspect"); err == nil {

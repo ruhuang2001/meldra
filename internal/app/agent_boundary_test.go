@@ -18,8 +18,22 @@ import (
 
 type inferenceFunc func(context.Context, provider.Request, provider.Options, provider.Observer) (provider.Result, error)
 
-func (inferenceFunc) Protocol() provider.Protocol    { return provider.ProtocolResponses }
-func (inferenceFunc) SupportsPreviousResponse() bool { return true }
+func (inferenceFunc) Capabilities(string) provider.Capabilities {
+	return provider.Capabilities{Protocol: provider.ProtocolResponses, PreviousResponse: true}
+}
+
+type statelessFixture struct {
+	provider.Inference
+	protocol provider.Protocol
+}
+
+func (s statelessFixture) Capabilities(string) provider.Capabilities {
+	return provider.Capabilities{Protocol: s.protocol}
+}
+
+func (a *Agent) useCustomFixture() {
+	a.backend = statelessFixture{a.backend, provider.ProtocolResponses}
+}
 
 func (f inferenceFunc) Infer(ctx context.Context, request provider.Request, options provider.Options, observer provider.Observer) (provider.Result, error) {
 	return f(ctx, request, options, observer)

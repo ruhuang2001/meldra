@@ -10,9 +10,10 @@ SDK/protocol types out of `internal/app`, `internal/tool`, `internal/task`, and
 `internal/store`. Preserve the existing tool definitions and serial dispatch.
 
 Use the existing protocol selection and capability contract:
-`SupportsPreviousResponse()` controls server-side continuation, and the
+`Capabilities(model).PreviousResponse` controls server-side continuation, and the
 protocol determines whether it can replay opaque reasoning. Keep endpoint
-heuristics inside `internal/provider`, including for MCP sampling. Responses
+selection inside `internal/provider`, including for MCP sampling. Automatic
+selection covers only the OpenAI protocols, not Anthropic Messages. Responses
 gateways must retain their conservative history and response budgets.
 
 Translate function calls/results to `tool_use`/`tool_result` entirely inside the

@@ -14,7 +14,8 @@ func (a *Agent) turnContext(ctx context.Context, requestInput string) (string, s
 	if a.session != nil {
 		previous = a.session.PreviousResponseID
 	}
-	if a.customProvider || a.session != nil && a.session.resumed {
+	replay := !a.capabilities().PreviousResponse || a.session != nil && a.session.resumed
+	if replay {
 		previous = ""
 	}
 	artifact, err := a.loadCompaction(ctx)
@@ -24,7 +25,7 @@ func (a *Agent) turnContext(ctx context.Context, requestInput string) (string, s
 	input := requestInput
 	rebuild := previous == "" || a.execution != nil && a.execution.context != ""
 	if s := a.session; s != nil {
-		if artifact != nil && rebuild || (s.resumed || a.customProvider) && len(s.Messages) > 0 {
+		if artifact != nil && rebuild || replay && len(s.Messages) > 0 {
 			evidence, err := compactionEvidence(s, artifact)
 			if err != nil {
 				return "", "", err
@@ -34,9 +35,6 @@ func (a *Agent) turnContext(ctx context.Context, requestInput string) (string, s
 				return "", "", err
 			}
 			input = evidence + conversation + "\nNew user request:\n" + input
-			if s.resumed || a.customProvider {
-				previous = ""
-			}
 		}
 		var history string
 		if artifact != nil {
@@ -276,7 +274,7 @@ func (a *Agent) turnContextLimit() int {
 }
 
 func (a *Agent) compactionDenominator() int {
-	if a.customProvider {
+	if !a.capabilities().PreviousResponse {
 		return min(a.turnContextLimit(), a.customTurnInputLimit())
 	}
 	return a.turnContextLimit()

@@ -162,7 +162,6 @@ func TestSteeringRejectsCustomProviderContextOverBudget(t *testing.T) {
 		for _, withSession := range []bool{false, true} {
 			t.Run(fmt.Sprintf("interrupted=%t/session=%t", interrupted, withSession), func(t *testing.T) {
 				a := NewAgent(nil, nil, nil)
-				a.customProvider = true
 				a.maxCustomTurnInputBytes = 1024
 				if withSession {
 					a.session = &Session{ID: "steer-budget", Workspace: t.TempDir()}
@@ -181,6 +180,7 @@ func TestSteeringRejectsCustomProviderContextOverBudget(t *testing.T) {
 					}
 					return provider.Result{Response: finishResponse()}, nil
 				})
+				a.useCustomFixture()
 				err := a.RunTurn(t.Context(), "original request")
 				if err == nil || !strings.Contains(err.Error(), "custom-provider context exceeds 1024 byte limit") {
 					t.Fatalf("over-budget steering was accepted: %v", err)
@@ -199,7 +199,6 @@ func TestSteeringUpdatesCustomProviderContextMetrics(t *testing.T) {
 			const goal = "original request"
 			const correction = "inspect the corrected request"
 			a := NewAgent(nil, nil, nil)
-			a.customProvider = true
 			a.maxCustomTurnInputBytes = 1024
 			var metrics UIMetrics
 			a.events = UIEventSinkFunc(func(event UIEvent) {
@@ -231,6 +230,7 @@ func TestSteeringUpdatesCustomProviderContextMetrics(t *testing.T) {
 				}
 				return provider.Result{Response: finishResponse()}, nil
 			})
+			a.useCustomFixture()
 			if err := a.RunTurn(t.Context(), goal); err != nil {
 				t.Fatal(err)
 			}

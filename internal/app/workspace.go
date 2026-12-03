@@ -13,6 +13,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"meldra/internal/provider"
 )
 
 const (
@@ -48,6 +50,7 @@ type changeBudget struct {
 
 type Workspace struct {
 	web                webRuntime
+	protocolChoices    provider.ProtocolChoices
 	mcpBindings        map[string]string
 	mcpExpectedBinding map[string]string
 	processes          *processManager

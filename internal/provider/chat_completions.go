@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -37,9 +38,10 @@ func NewChatCompletions(client *openai.Client) *ChatCompletionsClient {
 	return &ChatCompletionsClient{sdk: client}
 }
 
-func (c *ChatCompletionsClient) StreamingUnsupported() bool     { return c.streamUnsupported }
-func (c *ChatCompletionsClient) SupportsPreviousResponse() bool { return false }
-func (c *ChatCompletionsClient) Protocol() Protocol             { return ProtocolChatCompletions }
+func (c *ChatCompletionsClient) StreamingUnsupported() bool { return c.streamUnsupported }
+func (c *ChatCompletionsClient) Capabilities(string) Capabilities {
+	return Capabilities{Protocol: ProtocolChatCompletions}
+}
 
 func (c *ChatCompletionsClient) Infer(ctx context.Context, request Request, options Options, observer Observer) (Result, error) {
 	if request.PreviousResponseID != "" {
@@ -67,9 +69,9 @@ func (c *ChatCompletionsClient) Infer(ctx context.Context, request Request, opti
 			return c.sdk.Chat.Completions.New(ctx, params, bound, option.WithMaxRetries(0))
 		}
 		stream = func(ctx context.Context, params openai.ChatCompletionNewParams) ChatStream {
-			normalize := normalizeJSONStream(limit, func(raw []byte) io.Reader {
+			normalize := normalizeJSONStream(limit, func(raw []byte) (io.Reader, error) {
 				directJSON = raw
-				return strings.NewReader("data: [DONE]\n\n")
+				return strings.NewReader("data: [DONE]\n\n"), nil
 			})
 			return c.sdk.Chat.Completions.NewStreaming(ctx, params, option.WithHeader("Accept", "text/event-stream"), option.WithMiddleware(normalize), bound, option.WithMaxRetries(0))
 		}
@@ -81,19 +83,14 @@ func (c *ChatCompletionsClient) Infer(ctx context.Context, request Request, opti
 				streamParams.StreamOptions.IncludeUsage = openai.Bool(true)
 			}
 			result, err := readChatStream(ctx, streamParams, stream, observer, cmp.Or(options.IdleTimeout, defaultStreamIdleTimeout), limit, &directJSON)
-			if err == nil || result.StreamHadEvent || ctx.Err() != nil {
+			if err == nil || options.singleAttempt || result.StreamHadEvent || ctx.Err() != nil {
 				return result, err
 			}
 			apiErr, ok := errors.AsType[*openai.Error](err)
 			if !ok || apiErr.StatusCode != http.StatusBadRequest && apiErr.StatusCode != http.StatusUnprocessableEntity {
 				return result, err
 			}
-			message := strings.ToLower(apiErr.Message + " " + apiErr.RawJSON())
-			if strings.Contains(message, "stream_options") || strings.Contains(message, "include_usage") {
-				rejected := isUnsupportedStreamError(err) || strings.Contains(message, "unknown") || strings.Contains(message, "unrecognized") || strings.Contains(message, "unsupported") || strings.Contains(message, "not supported")
-				if c.streamOptionsUnsupported || !rejected {
-					return result, err
-				}
+			if !c.streamOptionsUnsupported && rejectsChatUsageOption(apiErr) {
 				c.streamOptionsUnsupported = true
 				continue
 			}
@@ -115,6 +112,28 @@ func (c *ChatCompletionsClient) Infer(ctx context.Context, request Request, opti
 		c.streamUnsupported = true
 	}
 	return Result{Response: response}, err
+}
+
+const chatUsageOption = `(?:stream_options(?:\.include_usage)?|include_usage)`
+
+var chatUsageRejection = regexp.MustCompile(`^(?:(?:unknown|unsupported|unrecognized) (?:field|parameter|argument|option) ` + chatUsageOption + `|` + chatUsageOption + ` (?:is )?(?:unsupported|not supported))(?: (?:by|on|for) this (?:model|endpoint|server))?$`)
+
+func rejectsChatUsageOption(e *openai.Error) bool {
+	switch e.Param {
+	case "stream_options", "stream_options.include_usage", "include_usage":
+		if e.Code == "unsupported_parameter" || e.Code == "unknown_parameter" {
+			return true
+		}
+	case "":
+	default:
+		return false
+	}
+	switch e.Code {
+	case "", "invalid_request_error", "unsupported_parameter", "unknown_parameter":
+		message := routePunctuation.Replace(strings.ToLower(e.Message))
+		return chatUsageRejection.MatchString(strings.TrimRight(strings.Join(strings.Fields(message), " "), ".!"))
+	}
+	return false
 }
 
 func readChatStream(ctx context.Context, params openai.ChatCompletionNewParams, create func(context.Context, openai.ChatCompletionNewParams) ChatStream, observer Observer, idle time.Duration, limit int64, directJSON *[]byte) (Result, error) {
