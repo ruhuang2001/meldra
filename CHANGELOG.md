@@ -5,6 +5,28 @@ All notable changes to Meldra are documented here. The format is based on
 [Semantic Versioning](https://semver.org/). This file is updated automatically
 by Release Please from Conventional Commits.
 
+## [0.7.0](https://github.com/ruhuang2001/meldra/compare/v0.6.1...v0.7.0) (2026-12-03)
+
+
+### Features
+
+* **agent:** add local lifecycle command hooks ([#98](https://github.com/ruhuang2001/meldra/issues/98)) ([ff2b9c8](https://github.com/ruhuang2001/meldra/commit/ff2b9c899c399447253bd9a7f94143cce68ec215))
+* **agent:** support agent plugins v1.0.0 packages ([#97](https://github.com/ruhuang2001/meldra/issues/97)) ([6b0c381](https://github.com/ruhuang2001/meldra/commit/6b0c38145929e34c81f6b6aefd48096aaf80c48a))
+* **ci:** add maintainer rsi campaigns with swe-gym discovery ([9b88d1e](https://github.com/ruhuang2001/meldra/commit/9b88d1e552d979115e5fe1cc45398980b03c01c2))
+* **cli:** add local request observability ([077cd48](https://github.com/ruhuang2001/meldra/commit/077cd484d61e1eb2924a1a782ea6b5fb39135cd3))
+* **stream:** add chat completions provider support ([ccf76f9](https://github.com/ruhuang2001/meldra/commit/ccf76f96fe31d66611109285bd0e1c3e18770ec8))
+* **stream:** select the provider protocol automatically ([7496219](https://github.com/ruhuang2001/meldra/commit/74962194629fed809882e3734e8f36d78ac3eae0))
+
+
+### Bug Fixes
+
+* **agent:** check hook context in comparisons and distinguish search warnings ([84d45f6](https://github.com/ruhuang2001/meldra/commit/84d45f6e7f5f40c621334a17988bc117b25cd07b))
+* **agent:** keep prompt rejection reasons private and restore input ([4228e69](https://github.com/ruhuang2001/meldra/commit/4228e69ad995fbc59e04f15e8ebcaf1018325047))
+* **agent:** validate busy input and model outcomes before recording ([34bc9fd](https://github.com/ruhuang2001/meldra/commit/34bc9fd98fe68d0a7e0c9bd87f5e0ecaeadcff55))
+* **ci:** harden rsi swe-gym grading and provider relay ([45688fb](https://github.com/ruhuang2001/meldra/commit/45688fb2f627448ec1291d106e7c1b504c4abf4c))
+* **ci:** reject crashed swe-gym test runs and runner exit codes ([de828c1](https://github.com/ruhuang2001/meldra/commit/de828c1b0a83d04d90cb9600e706acb83ea868f7))
+* **workspace:** report search truncation accurately and align update tests ([8650e6e](https://github.com/ruhuang2001/meldra/commit/8650e6eba71dc951379bda9c03f58f482e765827))
+
 ## [0.6.1](https://github.com/ruhuang2001/meldra/compare/v0.6.0...v0.6.1) (2026-11-25)
 
 
