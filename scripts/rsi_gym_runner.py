@@ -70,10 +70,11 @@ def image_id(instance, deadline):
 def container(image, deadline):
     name = 'meldra-rsi-'+secrets.token_hex(12)
     try:
-        docker('run', '-d', '--name', name, '--pull=never', '--platform=linux/amd64', '--network=none',
+        docker('create', '--name', name, '--pull=never', '--platform=linux/amd64', '--network=none',
                '--cap-drop=ALL', '--security-opt=no-new-privileges', '--pids-limit=256', '--cpus=2', '--memory=4g',
                '--log-driver=none', '--tmpfs', '/tmp:exec,size=512m', '--workdir=/testbed', '--user=0:0',
-               '--entrypoint=/bin/sleep', image, 'infinity', deadline=deadline)
+               '--entrypoint=/bin/sleep', image, 'infinity', deadline=deadline, timeout=180)
+        docker('start', name, deadline=deadline)
         yield name
     finally:
         try:
