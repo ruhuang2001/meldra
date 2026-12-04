@@ -154,7 +154,9 @@ def bridge(name, env, deadline):
 
 SETUP = '''set -eu
 umask 077
-git -c safe.directory=/testbed reset --hard "$1" >/dev/null
+if [ "$(git -c safe.directory=/testbed rev-parse HEAD)" != "$1" ] || ! git -c safe.directory=/testbed diff --quiet "$1" --; then
+    git -c safe.directory=/testbed reset --hard "$1" >/dev/null
+fi
 git -c safe.directory=/testbed clean -ffd >/dev/null
 git -c safe.directory=/testbed ls-files -z >/tmp/tracked
 rm -rf .git
