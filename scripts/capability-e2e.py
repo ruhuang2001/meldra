@@ -283,6 +283,19 @@ class Interactive:
         assert self.process.returncode == 0, (self.process.returncode, self.transcript.decode(errors='replace'))
 
 
+def replay_reads(binary, output):
+    paths = [f'notes-{i}.txt' for i in range(8)]
+    steps = [{'calls': [('read_file', {'path': path})]} for path in paths] + [{}]
+    with Case(binary, output, 'replay-reads', steps) as case:
+        for path in paths:
+            write(case.workspace / path, (path + 'a' * 180 + '\n') * 180)
+        case.chat(flags=['--mode=build', '--permissions=workspace-edit', '--output-format=stream-json'])
+        case.complete()
+        for request, path in zip(case.requests[1:], paths, strict=True):
+            assert path + 'a' * 180 in text(request['input'])
+            assert len(json.dumps(request, separators=(',', ':')).encode()) <= 128 << 10
+
+
 def context_scope(binary, output):
     with Case(binary, output, 'context-scope') as case:
         write(case.workspace / 'AGENTS.md', 'ROOT_RULE_MARKER\n')
@@ -1141,6 +1154,7 @@ def main():
     binary, output = args.binary.resolve(), args.output.resolve()
     output.mkdir(parents=True, exist_ok=False)
     scenarios = {'context-scope': context_scope, 'context-rejects': context_rejects, 'root-instructions': root_instructions,
+                 'replay-reads': replay_reads,
                  'plan-denials': plan_denials, 'plan-metadata': plan_metadata, 'plan-no-mcp-start': plan_no_mcp_start,
                  'plan-mcp-server': plan_mcp_server,
                  'workspace-edit-policy': permission_profile, 'explicit-references': references,

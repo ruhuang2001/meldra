@@ -47,6 +47,11 @@ budget, Meldra saves the session and pauses so you can send `continue`. Set
 `max_custom_turn_input_bytes` or `MELDRA_MAX_CUSTOM_TURN_INPUT_BYTES` to choose
 a positive limit up to 64 MiB.
 
+**Unreleased:** On tool follow-ups, Meldra first tries to fit earlier replay
+history into 64 KiB by omitting old tool outputs. The current tool results
+and non-tool history remain subject to the configured turn limit. Neither
+budget includes the request's instructions or tool definitions.
+
 ### Context compaction
 
 Model-generated compaction summarizes older conversation messages

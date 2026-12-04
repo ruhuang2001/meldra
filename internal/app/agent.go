@@ -719,7 +719,12 @@ func (a *Agent) RunTurn(ctx context.Context, userInput string) (err error) {
 			return a.handleInterruption(true)
 		}
 		if !caps.PreviousResponse {
-			candidate := append(customBaseURLInput, result.replay...)
+			history, _, trimmed, historyErr := caps.Protocol.BoundInput(customBaseURLInput, min(a.customTurnInputLimit(), 64<<10))
+			if historyErr != nil {
+				history = customBaseURLInput
+				trimmed = false
+			}
+			candidate := append(history, result.replay...)
 			candidate = append(candidate, toolResults...)
 			bounded, contextBytes, compacted, err := caps.Protocol.BoundInput(candidate, a.customTurnInputLimit())
 			if err != nil {
@@ -730,7 +735,7 @@ func (a *Agent) RunTurn(ctx context.Context, userInput string) (err error) {
 				previousResponseID = ""
 				break
 			}
-			if compacted {
+			if compacted || trimmed {
 				a.emit(UIEvent{Kind: UIEventNotice, Text: "Older tool outputs were compacted to stay within the custom-provider context budget."})
 			}
 			customBaseURLInput = bounded
