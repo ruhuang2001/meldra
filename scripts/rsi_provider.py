@@ -93,6 +93,8 @@ def bounded_provider(base, key, model, limit, deadline, meter, checkpoint, *, ad
                             sock.settimeout(max(.1, min(60, remaining)))
                         chunk = response.read(min(65536, RESPONSE_BYTES + 1 - len(chunks)))
                         if not chunk:
+                            if isinstance(response.length, int) and response.length > 0:
+                                raise http.client.IncompleteRead(b'', response.length)
                             break
                         chunks.extend(chunk)
                     if len(chunks) > RESPONSE_BYTES:

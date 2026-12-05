@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import runpy
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -257,6 +258,38 @@ class NightlyTest(unittest.TestCase):
             self.assertIsNotNone(meter['stop'])
             self.assertEqual(post(env), 403)
         self.assertEqual(upstream.open.call_count, 1)
+
+        marker = b'event: response.output_item.done\ndata: {"name":"fixture_side_effect"}\n\n'
+        for framing, body, status in [
+            (b'Transfer-Encoding: chunked', b'100\r\n' + marker, 400),
+            (b'Content-Length: 256', marker, 400),
+            (b'Content-Length: ' + str(len(marker)).encode(), marker, 200),
+        ]:
+            with self.subTest(framing=framing):
+                upstream = MagicMock()
+                left, right = socket.socketpair()
+                with left, right:
+                    right.sendall(b'HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n' + framing + b'\r\n\r\n' + body)
+                    right.shutdown(socket.SHUT_WR)
+                    response = http.client.HTTPResponse(left)
+                    response.begin()
+                    upstream.open.return_value = response
+                    meter = dict(requests=0, stop=None)
+                    with patch('rsi_provider.urllib.request.build_opener', return_value=upstream), bounded_provider(
+                            'https://fixture.invalid/v1', 'fixture', 'fixture', 5, time.monotonic()+10, meter, lambda: None) as env:
+                        url = urlsplit(env['OPENAI_BASE_URL'])
+                        conn = http.client.HTTPConnection(url.hostname, url.port, timeout=3)
+                        try:
+                            conn.request('POST', '/v1/responses', '{"model":"fixture"}', {'Authorization': 'Bearer '+env['OPENAI_API_KEY']})
+                            res = conn.getresponse()
+                            self.assertEqual(res.status, status)
+                            self.assertEqual(marker in res.read(), status == 200)
+                        finally:
+                            conn.close()
+                        if status != 200:
+                            self.assertEqual(post(env), 403)
+                        self.assertEqual(meter['requests'], 1)
+                        upstream.open.assert_called_once()
 
         slow_upstream = MagicMock()
         slow_res = slow_upstream.open.return_value.__enter__.return_value
