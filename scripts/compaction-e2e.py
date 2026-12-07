@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Real-binary loopback compaction E2E; failures specified first in the matrix."""
+"""Verify compaction and recovery with a real binary and loopback provider."""
 import argparse
 import fcntl
 import hashlib
