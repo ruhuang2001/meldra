@@ -5,6 +5,8 @@ import json
 from pathlib import Path
 import runpy
 import tempfile
+import threading
+import time
 import urllib.request
 
 from rsi_cases import CASES, HOLDOUT
@@ -147,7 +149,20 @@ def assess_discovery(root, repo, state, tasks, env, deadline, admit):
                 report['active'] = [instance, n]
                 save(path, report)
                 if 'pending_grade' not in report:
-                    patch, row = gym.generate({k: task[k] for k in PUBLIC}, binary, image, env, deadline)
+                    with tempfile.NamedTemporaryFile('w', prefix='attempt-', suffix='.jsonl', dir=root, delete=False) as log:
+                        report.pop('last_incomplete', None)
+                        report['attempt_trace'] = Path(log.name).name
+                        save(path, report)
+                        start = time.monotonic()
+                        lock = threading.Lock()
+
+                        def trace(kind, detail=None):
+                            with lock:
+                                log.write(json.dumps(dict(ms=int((time.monotonic()-start)*1000), event=kind, detail=detail))+'\n')
+                                log.flush()
+
+                        trace('attempt_start')
+                        patch, row = gym.generate({k: task[k] for k in PUBLIC}, binary, image, env, deadline, trace)
                     if not row['agent_completed']:
                         report['last_incomplete'] = dict(row, instance_id=instance, repeat=n)
                         save(path, report)

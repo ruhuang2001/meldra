@@ -101,8 +101,44 @@ server.serve_forever()
 '''
 
 
+def no_trace(*_):
+    pass
+
+
 @contextmanager
-def bridge(name, env, deadline):
+def worker_events(name, trace):
+    if trace is no_trace:
+        yield
+        return
+    proc = subprocess.Popen(['docker', 'exec', name, 'tail', '-n', '+1', '-s', '0.1', '-F', '/tmp/events'],
+                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+
+    def observe():
+        for line in iter(lambda: proc.stdout.readline(LOG_LIMIT+1), b''):
+            if len(line) > LOG_LIMIT:
+                return
+            try:
+                event = json.loads(line)
+            except (ValueError, RecursionError):
+                continue
+            if isinstance(event, dict) and event.get('kind') in ('tool_started', 'tool_finished'):
+                data = event.get('data')
+                tool = data.get('name') if isinstance(data, dict) else None
+                trace(event['kind'], tool if tool in ('run_command', 'read_file', 'edit_file', 'search_files',
+                                                      'git_review', 'list_files', 'read_project_context') else 'other')
+
+    thread = threading.Thread(target=observe, daemon=True)
+    thread.start()
+    try:
+        yield
+    finally:
+        proc.kill(); proc.wait(timeout=10)
+        thread.join(timeout=10)
+        proc.stdout.close()
+
+
+@contextmanager
+def bridge(name, env, deadline, trace=no_trace):
     endpoint = urlsplit(env['OPENAI_BASE_URL'])
     if endpoint.scheme != 'http' or endpoint.hostname != '127.0.0.1' or endpoint.path != '/v1':
         raise ValueError('SWE-Gym needs the budgeted loopback provider')
@@ -122,6 +158,7 @@ def bridge(name, env, deadline):
                     raise ValueError('worker request outside limits')
                 conn = http.client.HTTPConnection('127.0.0.1', endpoint.port, timeout=max(.1,min(65, deadline-time.monotonic())))
                 try:
+                    trace('model_start')
                     conn.request('POST', '/v1/responses', body, {'Authorization': 'Bearer '+env['OPENAI_API_KEY'],
                                                                  'Content-Type': 'application/json'})
                     res = conn.getresponse()
@@ -129,6 +166,10 @@ def bridge(name, env, deadline):
                     if len(data) > RESPONSE_BYTES:
                         raise ValueError('worker response too large')
                     packet = [res.status, res.getheader('Content-Type'), base64.b64encode(data).decode()]
+                    trace('model_end', res.status)
+                except (OSError, ValueError, http.client.HTTPException):
+                    trace('model_end', 'transport_error')
+                    raise
                 finally:
                     conn.close()
                 proc.stdin.write(json.dumps(packet).encode()+b'\n'); proc.stdin.flush()
@@ -168,9 +209,11 @@ printf 'allow_insecure_base_url=true\ncompact_threshold_percent=0\n' >/tmp/home/
 git rev-parse HEAD'''
 
 
-def generate(task, binary, image, env, deadline):
+def generate(task, binary, image, env, deadline, trace=no_trace):
     prompt = 'Fix this issue in '+task['repo']+'. Leave test files unchanged.\n\n'+task['problem_statement']
+    trace('container_start')
     with container(image, deadline) as name:
+        trace('checkout_start')
         base = docker('exec', name, 'bash', '-c', SETUP, 'setup', task['base_commit'], deadline=deadline).stdout.strip().decode()
         if not re.fullmatch('[a-f0-9]{40}', base):
             raise ValueError('invalid isolated checkout')
@@ -181,8 +224,15 @@ def generate(task, binary, image, env, deadline):
                    '-e', 'OPENAI_API_KEY=worker-local', name, 'sh', '-c', 'exec "$@" >/tmp/events 2>/tmp/agent.err', 'run',
                    '/usr/local/bin/meldra', '--mode', 'build', '--permissions', 'workspace-edit', '--auto-approve',
                    '--output-format', 'stream-json', '--workspace', '/testbed', '--prompt', prompt]
-        with bridge(name, env, deadline):
-            result = docker(*command, check=False, timeout=600, deadline=deadline)
+        with bridge(name, env, deadline, trace):
+            trace('agent_start')
+            with worker_events(name, trace):
+                try:
+                    result = docker(*command, check=False, timeout=600, deadline=deadline)
+                except GymTimeout:
+                    trace('agent_timeout')
+                    raise
+            trace('agent_end', result.returncode)
         raw = docker('exec', name, 'head', '-c', str(LOG_LIMIT+1), '/tmp/events', deadline=deadline).stdout
         if len(raw) > LOG_LIMIT:
             raise GymError('worker event limit exceeded')

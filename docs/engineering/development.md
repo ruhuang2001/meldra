@@ -177,6 +177,8 @@ Generation sees the public issue and its base checkout, not reference fixes, hin
 
 Read `<Meldra-SHA>-gym.json` in the private state directory. `resolved_twice` counts issues solved on both attempts; `vs_pinned_base` distinguishes fixes from new regressions. An incomplete agent run, missing test results or a grader error is not a solved issue. A saved prediction can be graded after a restart without paying for another generation. Disagreeing repeats are inconclusive. All 20 must pass twice and the synthetic gates must pass before the campaign reports convergence.
 
+**Unreleased:** During generation, `attempt_trace` points to a fresh private JSONL file for that attempt. It records elapsed milliseconds, worker phases, loopback model request boundaries and observed tool starts and finishes, without prompts, tool arguments or output. The file survives the worker's 600-second timeout. A start without a finish is an observation, not a verdict about what caused the timeout.
+
 **Independent acceptance:** all 500 `test` issues from [SWE-bench Verified](https://huggingface.co/datasets/SWE-bench/SWE-bench_Verified) are reserved. RSI reads only their IDs for the overlap check; it does not serve the cases to the agent, use them in proposals, run them on each commit or report an acceptance score. The discovery report says `acceptance: not_run`, even at 20/20. After freezing a candidate, use a separate [Verified evaluation](./swe-bench.md) in an isolated environment; do not feed its per-issue outcomes back into this campaign.
 
 ### Store capacity tests

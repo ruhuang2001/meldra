@@ -98,6 +98,24 @@ class NightlyTest(unittest.TestCase):
                 self.assertFalse(report()['rows'])
                 self.assertNotIn('verdict', report())
 
+            previous = report()['attempt_trace']
+            def timeout(*args):
+                trace = args[-1]
+                trace('model_start'); trace('model_end', 200)
+                trace('tool_started', 'run_command')
+                events = (root/report()['attempt_trace']).read_text().splitlines()
+                self.assertEqual([json.loads(e)['event'] for e in events],
+                                 ['attempt_start', 'model_start', 'model_end', 'tool_started'])
+                trace('agent_timeout')
+                raise gym_runner.GymTimeout('fixture timeout')
+
+            with patch('rsi_gym_runner.generate', side_effect=timeout), self.assertRaises(gym_runner.GymTimeout):
+                assess()
+            self.assertNotEqual(previous, report()['attempt_trace'])
+            self.assertNotIn('last_incomplete', report())
+            self.assertFalse(report()['rows'])
+            self.assertEqual(json.loads((root/report()['attempt_trace']).read_text().splitlines()[-1])['event'], 'agent_timeout')
+
     def test_campaign_requires_original_failure_evidence_not_just_an_efficiency_win(self):
         rows = sample()
         self.assertEqual(verdict(rows, False, [], None)[:2], ('clean', []))
