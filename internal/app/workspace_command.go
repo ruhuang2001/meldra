@@ -373,11 +373,15 @@ func commandRejection(command string, args []string) error {
 		return fmt.Errorf("run_command rejected: python3 -c is not allowlisted because inline code bypasses workspace file review; write the logic to a .py file with create_file and run python3 that file")
 	case filepath.Ext(command) == ".py":
 		return fmt.Errorf("run_command rejected: run Python with python3 <script.py>, not by executing %q directly", command)
+	case command == "go" && len(args) > 0 && args[0] == "test":
+		return fmt.Errorf("run_command rejected: unsupported go test arguments; use go test -run=TestName ./... for a focused test")
+	case command == "gofmt":
+		return fmt.Errorf("run_command rejected: use gofmt -d <relative-file.go> to inspect formatting without rewriting files")
 	}
 	if command == "git" {
 		return fmt.Errorf("run_command rejected: %q is not an allowlisted read-only git invocation; allowed are git status --short, git diff [--cached] [--stat|--name-only|--name-status], git log [--oneline|--stat|-N], git ls-files, and git ls-tree --name-only <ref>. Use list_files, search_files, or git_review instead", strings.Join(append([]string{command}, args...), " "))
 	}
-	return fmt.Errorf("run_command rejected: %q is not allowlisted; allowed are workspace Python scripts and pytest, go build/test/run/generate/fmt, npm/pnpm scripts, cargo check/test/build, make, gofmt, and read-only git (run a git command to see which subcommands are allowed). Use read_file, search_files, or list_files to inspect files", strings.Join(append([]string{command}, args...), " "))
+	return fmt.Errorf("run_command rejected: %q is not allowlisted; use a verification preset or inspect files with read_file, search_files, or list_files", strings.Join(append([]string{command}, args...), " "))
 }
 
 func (w *Workspace) prepareCommand(command string, args []string, seconds int) (commandSpec, error) {

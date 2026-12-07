@@ -15,30 +15,23 @@ meldra task resume TASK_ID --approve-detail-hash HASH
 Stdout contains only JSON objects, one per line. Human tool previews and error
 summaries go to stderr. Stream consumers must read promptly: an output failure
 or stalled pipe stops execution. A broken transport may leave an incomplete
-last line; use the durable task record to inspect outcomes.
+last line; [inspect the task record](./task-records.md#inspect-before-resuming)
+before retrying. A missing final line does not tell you whether a tool ran.
 
 ## Version 1 envelope
 
-Every event contains `schema_version: 1`, a strictly increasing process-local
-`seq` starting at 1, UTC RFC3339 `time`, `kind`, and object `data`. `task_id`,
-`run_id`, and `tool_call_id` are present when available. Tool call IDs are provider
-call IDs; lookup the corresponding `provider_call_id` in `task show --json` for
-the durable ledger ID. An explicitly approved replay receives a distinct
-`approved_<original-ledger-call-id>` identity in its new Run.
+Use the [v1 protocol fixture](../scripts/fixtures/stream-json-v1.json) for the
+envelope keys and the payload keys and types for each `kind`. `required_envelope`
+and `required_data` distinguish required fields from optional ones. The
+[stream transcript check](../scripts/capability-e2e.py) compares real CLI output
+against this fixture.
 
-| Kind | Data |
-| --- | --- |
-| `session_start` | `session_id`, `workspace`, `mode`, `permissions` |
-| `turn_start` | `turn_id` (Run ID), `index` |
-| `assistant_delta` | `text` |
-| `assistant_message` | `text` |
-| `tool_started` | `tool_call_id`, `name` |
-| `tool_finished` | `tool_call_id`, `name`, `status`, `duration_ms`, `truncated`, optional `error` |
-| `approval_required` | `tool_call_id`, `operation`, `title`, `detail`, `detail_hash` |
-| `notice`, `error` | `text` |
-| `metrics` | `input_tokens`, `output_tokens`, `context_bytes`, `context_tokens`, `context_limit_tokens` |
-| `turn_end` | `status` |
-| `session_end` | `status`, `exit_reason` |
+Read `schema_version` before interpreting `data`. In v1, `seq` starts at 1 in
+each process and increases with every line; `time` is UTC RFC3339. `seq` is
+not a durable cursor. To find a tool call after the process exits, use the
+event's task and Run IDs and match `tool_call_id` to `provider_call_id` in
+`meldra task show TASK_ID --json`. An explicitly approved replay has a new
+`approved_<original-ledger-call-id>` identity in its new Run.
 
 Consume either deltas or complete `assistant_message` text for each response;
 concatenating both duplicates the answer. Complete messages are emitted even

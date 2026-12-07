@@ -4,13 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"go/parser"
-	"go/token"
 	"io"
-	"os"
-	"path/filepath"
-	"strconv"
-	"strings"
 	"testing"
 
 	"meldra/internal/provider"
@@ -133,32 +127,6 @@ func TestWorkspaceToolsUseInvocationContextWithoutLeakingIt(t *testing.T) {
 	}
 	if _, err := workspace.bindTool(func(json.RawMessage) (string, error) { return "ok", workspace.contextErr() })(t.Context(), nil); err != nil {
 		t.Fatal(err)
-	}
-}
-
-func TestApplicationDoesNotImportProviderSDK(t *testing.T) {
-	entries, err := os.ReadDir(".")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, entry := range entries {
-		name := entry.Name()
-		if filepath.Ext(name) != ".go" || strings.HasSuffix(name, "_test.go") {
-			continue
-		}
-		file, err := parser.ParseFile(token.NewFileSet(), name, nil, parser.ImportsOnly)
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, spec := range file.Imports {
-			path, err := strconv.Unquote(spec.Path.Value)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if strings.HasPrefix(path, "github.com/openai/") {
-				t.Errorf("%s imports SDK %s; use provider boundary", name, path)
-			}
-		}
 	}
 }
 

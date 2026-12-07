@@ -19,11 +19,11 @@ func TestCompactionDueWithoutCalibrationUsesByteBudget(t *testing.T) {
 func TestCompactionDueUsesTokensAfterCalibration(t *testing.T) {
 	agent := Agent{
 		compactThresholdPercent: 80,
-		maxTurnContextBytes:     4000,
+		maxTurnContextBytes:     20000,
 		contextWindowTokens:     1000,
 	}
 	agent.recordPromptCalibration(5000, 500)
-	if agent.compactionDue(1000) {
+	if agent.compactionDue(7999) {
 		t.Fatal("compaction triggered while the token estimate was below the window threshold")
 	}
 	if !agent.compactionDue(8000) {
