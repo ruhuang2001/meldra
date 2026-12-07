@@ -210,7 +210,11 @@ git rev-parse HEAD'''
 
 
 def generate(task, binary, image, env, deadline, trace=no_trace):
-    prompt = 'Fix this issue in '+task['repo']+'. Leave test files unchanged.\n\n'+task['problem_statement']
+    issue = task['problem_statement']
+    if '@' in issue:
+        fence = '~' * max(3, 1 + max(map(len, re.findall(r'~+', issue)), default=0))
+        issue = fence+'\n'+issue+'\n'+fence
+    prompt = 'Fix this issue in '+task['repo']+'. Leave test files unchanged.\n\n'+issue
     trace('container_start')
     with container(image, deadline) as name:
         trace('checkout_start')
