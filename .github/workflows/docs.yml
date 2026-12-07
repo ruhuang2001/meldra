@@ -1,0 +1,49 @@
+name: Documentation
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  docs:
+    name: Documentation and release receipts
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      DOCS_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d
+        with:
+          version: '0.10.9'
+          enable-cache: false
+      - name: Prepare documentation checks
+        run: |
+          uv venv --python python3 "$RUNNER_TEMP/docs-venv"
+          uv pip install --python "$RUNNER_TEMP/docs-venv/bin/python" PyYAML==6.0.3 markdown-it-py==4.0.0 mdurl==0.1.2
+          echo "$RUNNER_TEMP/docs-venv/bin" >> "$GITHUB_PATH"
+      - name: Exercise negative cases
+        run: python -B scripts/docs_gate_test.py
+      - name: Verify advertised releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python -B scripts/docs_gate.py timeline
+      - name: Verify site and route continuity
+        run: python -B scripts/docs_gate.py site
+      - name: Validate Mintlify site and links
+        working-directory: docs
+        run: |
+          npx --yes mint@4.3.88 validate
+          npx --yes mint@4.3.88 broken-links --check-anchors --check-redirects

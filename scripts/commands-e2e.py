@@ -1,9 +1,5 @@
 #!/usr/bin/env python3
-"""Verify custom slash commands with isolated real-binary CLI, PTY and ledger evidence.
-
-Failure cases are specified first in docs/engineering/verification/commands-failures.md.
-No paid provider, real credential, shared HOME or automatic update is used.
-"""
+"""Verify custom slash commands with isolated real-binary CLI, PTY and ledger evidence."""
 import argparse
 import hashlib
 import importlib.util

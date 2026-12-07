@@ -1,9 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise real CLI updates with gated loopback releases and saved sessions.
-
-The build overlay changes only two release URLs. See the failure expectations in
-scripts/update-e2e-failure-matrix.md. Evidence is retained in a fresh --output directory.
-"""
+"""Exercise updates between two version-labelled builds of the same source, not historical storage migration."""
 import argparse
 import errno
 import hashlib

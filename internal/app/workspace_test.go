@@ -772,6 +772,8 @@ func TestWorkspacePatchInputAndUndoConflictValidation(t *testing.T) {
 
 	invalidInputs := []map[string]any{
 		{"patch": nil, "changes": nil},
+		{"patch": "*** Begin Patch\n*** Update File: a.txt\n@@\n-before\n+after\n*** End Patch", "changes": nil},
+		{"patch": "--- a/a.txt\n+++ b/a.txt\n@@ -1,1 +1,2 @@\n-before\n+after\n", "changes": nil},
 		{"patch": "--- a/a.txt\n+++ b/a.txt\n@@ -1,1 +1,1 @@\n-before\n+after\n", "changes": []map[string]any{{"path": "a.txt", "old_str": "before", "new_str": "after"}}},
 		{"patch": nil, "changes": []map[string]any{{"path": "a.txt", "old_str": "before", "new_str": "after"}, {"path": "a.txt", "old_str": "before", "new_str": "other"}}},
 	}
@@ -1348,6 +1350,8 @@ func TestRunCommandRejectionExplainsTheRule(t *testing.T) {
 		{"python3", []string{"-c", "print(1)"}, []string{"python3 -c is not allowlisted", "create_file"}},
 		{"python3", []string{"-m", "http.server"}, []string{"not allowlisted", "python3 -m http.server"}},
 		{"go", []string{"run", "./../outside.go"}, []string{"outside the workspace-safe argument set", `"./../outside.go"`}},
+		{"go", []string{"test", "-run", "TestWorkspaceSearch", "./internal/app"}, []string{"go test -run=TestName ./..."}},
+		{"gofmt", []string{"-l", "main.go"}, []string{"gofmt -d"}},
 	} {
 		_, err := callTool(t, w, "run_command", map[string]any{"command": test.command, "args": test.args, "timeout": 5})
 		if err == nil {

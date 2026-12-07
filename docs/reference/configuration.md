@@ -1,5 +1,6 @@
 ---
 title: "Configuration"
+description: "Configure model access, workspace permissions, and the limits Meldra applies to tools and context."
 ---
 
 ```text wrap
