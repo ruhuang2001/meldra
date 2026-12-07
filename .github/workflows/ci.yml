@@ -85,7 +85,7 @@ jobs:
       - name: Verification script regressions
         if: matrix.shard == 'other'
         run: python3 -B scripts/check-scripts-test.py 2>&1 | tee .artifacts/ci/scripts.log
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
         if: matrix.shard == 'other'
         with:
           version: '0.10.9'
