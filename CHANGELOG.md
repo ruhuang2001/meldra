@@ -5,6 +5,18 @@ All notable changes to Meldra are documented here. The format is based on
 [Semantic Versioning](https://semver.org/). This file is updated automatically
 by Release Please from Conventional Commits.
 
+## [0.7.1](https://github.com/ruhuang2001/meldra/compare/v0.7.0...v0.7.1) (2026-12-07)
+
+
+### Bug Fixes
+
+* **agent:** bound historical tool output on provider replay ([8f2a214](https://github.com/ruhuang2001/meldra/commit/8f2a21436b83c1e837fb9109414d07bad28651b8))
+* **ci:** preserve clean checkout timestamps in swe-gym workers ([a46789e](https://github.com/ruhuang2001/meldra/commit/a46789ecb6cb5ff2cd2703052683cab009e446b9))
+* **ci:** reject truncated fixed-length rsi responses ([0dd2cb2](https://github.com/ruhuang2001/meldra/commit/0dd2cb20af5daaff70845baceb47dbfcf07d5066))
+* **ci:** retain per-attempt swe-gym timeout evidence ([66a156d](https://github.com/ruhuang2001/meldra/commit/66a156d94daffd5d152e8f95c5c7f8092334c3e0))
+* **ci:** separate swe-gym container creation from startup ([accf1d3](https://github.com/ruhuang2001/meldra/commit/accf1d3504b2f2785b37a22b647e8882a4446038))
+* **ci:** treat discovery issue mentions as literal text ([84c9814](https://github.com/ruhuang2001/meldra/commit/84c98145b5ebe1f047993141cdabf72509781aae))
+
 ## [0.7.0](https://github.com/ruhuang2001/meldra/compare/v0.6.1...v0.7.0) (2026-12-03)
 
 
