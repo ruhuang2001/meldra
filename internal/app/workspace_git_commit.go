@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -40,6 +41,10 @@ type preparedGitCommit struct {
 	paths   []string
 	message string
 	request ApprovalRequest
+}
+
+type gitCommitEvidence struct {
+	Head, HeadRef, Index, Files, Entries string
 }
 
 func (w *Workspace) prepareGitCommit(raw json.RawMessage) (_ *preparedGitCommit, err error) {
@@ -148,7 +153,7 @@ func (w *Workspace) executeGitCommit(spec commandSpec, paths []string, message, 
 			return output, fmt.Errorf("unreviewed files are staged; inspect git_review")
 		}
 	}
-	var evidence struct{ Head, Index, Files, Entries string }
+	var evidence, after gitCommitEvidence
 	if err := json.Unmarshal([]byte(state), &evidence); err != nil {
 		return output, err
 	}
@@ -156,15 +161,17 @@ func (w *Workspace) executeGitCommit(spec commandSpec, paths []string, message, 
 	if err != nil {
 		return output, err
 	}
-	var after struct{ Head, Index, Files, Entries string }
 	if err := json.Unmarshal([]byte(current), &after); err != nil {
 		return output, err
+	}
+	if after.Head != evidence.Head || after.HeadRef != evidence.HeadRef {
+		return output, fmt.Errorf("commit target changed after review; files may remain staged, inspect git_review and request a new approval")
 	}
 	entries, err := w.commitGitRead(spec, append([]string{"ls-files", "--stage", "-z", "--"}, paths...)...)
 	if err != nil {
 		return output, err
 	}
-	if after.Head != evidence.Head || after.Files != evidence.Files || digest([]byte(entries)) != evidence.Entries {
+	if after.Files != evidence.Files || digest([]byte(entries)) != evidence.Entries {
 		return output, fmt.Errorf("staged content differs from the reviewed files; files may remain staged, inspect git_review")
 	}
 	spec.Arguments = append(commitGitPrefix(), "commit", "--no-gpg-sign", "-m", message)
@@ -275,9 +282,25 @@ func (w *Workspace) gitCommitState(spec commandSpec, paths []string) (string, st
 	if diff == "" && additions.Len() == 0 {
 		return "", "", fmt.Errorf("selected files have no changes")
 	}
-	if len(diff)+additions.Len() > maxApprovalPreviewBytes {
+	ref, err := w.commitGitRead(spec, "symbolic-ref", "--quiet", "HEAD")
+	if err != nil {
+		if exit, ok := errors.AsType[*exec.ExitError](err); !ok || exit.ExitCode() != 1 {
+			return "", "", err
+		}
+		ref = "detached HEAD"
+	}
+	ref = strings.TrimSuffix(ref, "\n")
+	head = strings.TrimSpace(head)
+	target := fmt.Sprintf("Commit target: %s at %s\n\n", ref, head)
+	if len(target)+len(diff)+additions.Len() > maxApprovalPreviewBytes {
 		return "", "", fmt.Errorf("commit evidence exceeds preview limit; select fewer files")
 	}
-	state, _ := json.Marshal(struct{ Head, Index, Files, Entries string }{head, digest([]byte(index)), digest([]byte(files.String())), digest([]byte(entries.String()))})
-	return string(state), diff + additions.String(), nil
+	state, _ := json.Marshal(gitCommitEvidence{
+		Head:    head,
+		HeadRef: ref,
+		Index:   digest([]byte(index)),
+		Files:   digest([]byte(files.String())),
+		Entries: digest([]byte(entries.String())),
+	})
+	return string(state), target + diff + additions.String(), nil
 }

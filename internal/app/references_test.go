@@ -104,6 +104,9 @@ func TestReferenceArtifactsSurviveSourceChangeAndRecovery(t *testing.T) {
 		t.Fatal(err)
 	}
 	sequence := a.execution.requestSequence
+	if err := a.execution.event(t.Context(), "request.references", "", map[string]any{"request_sequence": sequence, "references": refs}); err != nil {
+		t.Fatal(err)
+	}
 	writeContextFixture(t, w, "source.txt", "changed on disk")
 	history, err := a.referenceHistory(t.Context())
 	if err != nil || !strings.Contains(history, "original snapshot") || strings.Contains(history, "changed on disk") {

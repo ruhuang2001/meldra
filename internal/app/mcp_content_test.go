@@ -249,13 +249,18 @@ func TestMCPImageAggregateLimits(t *testing.T) {
 			}
 			result, err := reg.Invoke(t.Context(), "shot", json.RawMessage(`{}`))
 			count := 0
+			textBytes := 0
 			for _, part := range result.Content {
+				textBytes += len(part.Text)
 				if part.Image != nil {
 					count++
 				}
 			}
 			if err == nil || result.Status != tool.Failed || !result.Truncated || count != tc.want {
 				t.Fatalf("count=%d want=%d status=%s truncated=%v err=%v", count, tc.want, result.Status, result.Truncated, err)
+			}
+			if total := textBytes + len("Error: ") + len(err.Error()); total > maxToolOutput {
+				t.Fatalf("image result contains %d text bytes including the failure notice", total)
 			}
 		})
 	}

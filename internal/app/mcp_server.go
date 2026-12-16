@@ -111,6 +111,10 @@ func runMCPServe(ctx context.Context, args []string, input io.Reader, output io.
 	var operation sync.Mutex
 	var undoGeneration uint64
 	pending := map[string]*mcpServerCall{}
+	remove := func(state string) {
+		pending[state].timer.Stop()
+		delete(pending, state)
+	}
 	expire := func(state string) error {
 		entry := pending[state]
 		if entry == nil {
@@ -121,7 +125,7 @@ func runMCPServe(ctx context.Context, args []string, input io.Reader, output io.
 		if err := entry.expire(save); err != nil {
 			return err
 		}
-		delete(pending, state)
+		remove(state)
 		return nil
 	}
 	defer func() {
@@ -129,6 +133,7 @@ func runMCPServe(ctx context.Context, args []string, input io.Reader, output io.
 		defer operation.Unlock()
 		for state := range pending {
 			if err := expire(state); err != nil {
+				remove(state)
 				workspace.hookNotify(err.Error())
 			}
 		}
@@ -247,6 +252,16 @@ func runMCPServe(ctx context.Context, args []string, input io.Reader, output io.
 					state := rand.Text()
 					call.fingerprint, call.expires = fingerprint, time.Now().Add(5*time.Minute)
 					pending[state] = call
+					call.timer = time.AfterFunc(time.Until(call.expires), func() {
+						operation.Lock()
+						defer operation.Unlock()
+						if pending[state] != call {
+							return
+						}
+						if err := expire(state); err != nil {
+							workspace.hookNotify(err.Error())
+						}
+					})
 					return &mcp.CallToolResult{InputRequests: mcp.InputRequestMap{"approval": mcpServeApproval(message)}, RequestState: state}, nil
 				}
 				answer, hasAnswer := req.Params.InputResponses["approval"].(*mcp.ElicitResult)
@@ -265,7 +280,7 @@ func runMCPServe(ctx context.Context, args []string, input io.Reader, output io.
 					}
 					return mcpServeResult(err.Error(), true), nil
 				}
-				delete(pending, req.Params.RequestState)
+				remove(req.Params.RequestState)
 				if call.declined {
 					return mcpInvocationResult(call.decline(ctx)), nil
 				}

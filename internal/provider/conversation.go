@@ -76,6 +76,7 @@ const (
 	itemMessage
 	itemUserImages
 	itemAssistantTurn
+	itemFunctionCall
 	itemToolOutput
 	itemToolContent
 )
@@ -113,6 +114,9 @@ func (i Item) responsesParam() responses.ResponseInputItemUnionParam {
 			content = append(content, image)
 		}
 		return responses.ResponseInputItemParamOfMessage(content, responses.EasyInputMessageRoleUser)
+	case itemFunctionCall:
+		call := i.calls[0]
+		return responses.ResponseInputItemParamOfFunctionCall(call.Arguments, call.CallID, call.Name)
 	case itemToolOutput:
 		return functionCallOutput(i.callID, i.text)
 	case itemToolContent:
@@ -253,6 +257,10 @@ func imageDetail(detail string) (responses.ResponseInputImageDetail, error) {
 		return "", fmt.Errorf("unsupported image detail %q", detail)
 	}
 }
+func FunctionCall(call OutputItem) Item {
+	return Item{kind: itemFunctionCall, calls: []assistantToolCall{{CallID: call.CallID, Name: call.Name, Arguments: call.Arguments}}}
+}
+
 func ToolOutput(callID, output string) Item {
 	return Item{
 		kind:   itemToolOutput,

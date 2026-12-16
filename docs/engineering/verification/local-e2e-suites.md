@@ -20,20 +20,25 @@ model's judgment.
 
 ## Workspace and task recovery
 
-To reproduce the CI smoke test, choose a fresh output directory:
+To reproduce the CI smoke tests, choose fresh output directories:
 
 ```sh wrap
 CGO_ENABLED=0 make build
-MELDRA_DISABLE_UPDATE_CHECK=1 python3 -B scripts/capability-e2e.py --binary dist/meldra --output /tmp/meldra-cli-smoke \
+export MELDRA_DISABLE_UPDATE_CHECK=1
+python3 -B scripts/capability-e2e.py --binary dist/meldra --output /tmp/meldra-cli-smoke \
   --only search-and-edit --only plan-denials --only workspace-edit-policy \
-  --only reference-resume --only nested-retry
+  --only reference-resume --only nested-retry --controls --only control-stop-line
+python3 -B scripts/stream-review-e2e.py --binary dist/meldra --output /tmp/meldra-approval-smoke --only mcp-tool
+python3 -B scripts/mcp-e2e.py --binary dist/meldra --output /tmp/meldra-mcp-smoke --case server-error
 ```
 
 The loopback provider uses the search result to request the matching line.
 The harness checks the edited bytes, untouched files and tool history read by
 a fresh CLI process. The other scenarios check denied effects, permission
-boundaries, attachment snapshots on resume and retries after discovering
-nested instructions. CI retains `report.json` without the fixture homes.
+boundaries, attachment snapshots on resume, retries after discovering nested
+instructions and completed edits after `/stop`. The MCP tests inspect the
+provider request for an image tied to its approved call and a single bounded
+error message. CI retains each `report.json` without the fixture homes.
 
 ## Web tools
 

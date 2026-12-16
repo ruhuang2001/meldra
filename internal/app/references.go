@@ -348,9 +348,6 @@ func (a *Agent) prepareReferences(ctx context.Context, text string) (string, []R
 			refs[i].Artifact = ref
 			refs[i].ImageData = nil
 		}
-		if err := a.execution.event(ctx, "request.references", "", map[string]any{"request_sequence": a.execution.requestSequence, "references": refs}); err != nil {
-			return "", nil, err
-		}
 	}
 	return text + textReferenceInput(refs), refs, nil
 }
@@ -480,6 +477,9 @@ func validateReferences(refs []ReferenceSnapshot) error {
 }
 
 func (e *taskExecution) restoreRequestReferences(ctx context.Context, sequence int64, message *SessionMessage) error {
+	if len(message.References) > 0 {
+		return nil
+	}
 	after := sequence
 	for {
 		events, err := e.db.Events(ctx, e.session.ID, after, 100)
@@ -491,6 +491,9 @@ func (e *taskExecution) restoreRequestReferences(ctx context.Context, sequence i
 		}
 		for _, event := range events {
 			after = event.Sequence
+			if event.Kind == "turn.started" || event.Kind == "run.finished" {
+				return nil
+			}
 			if event.Kind == "request.references" {
 				var record struct {
 					RequestSequence int64               `json:"request_sequence"`

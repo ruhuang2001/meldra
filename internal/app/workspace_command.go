@@ -13,6 +13,8 @@ import (
 	"strings"
 )
 
+const maxCommandArgs = 256
+
 func (w *Workspace) runCommand(raw json.RawMessage) (string, error) {
 	var in struct {
 		Command string   `json:"command"`
@@ -467,7 +469,7 @@ func (w *Workspace) prepareCommand(command string, args []string, seconds int) (
 	if seconds < 1 || seconds > maxCommandTimeout {
 		return commandSpec{}, fmt.Errorf("timeout must be 1..86400 seconds")
 	}
-	if len(args) > 256 {
+	if len(args) > maxCommandArgs {
 		return commandSpec{}, fmt.Errorf("command has too many arguments")
 	}
 	for _, arg := range args {

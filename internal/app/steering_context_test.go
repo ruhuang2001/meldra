@@ -12,6 +12,68 @@ import (
 	"meldra/internal/tool"
 )
 
+func TestSteeringRestoresUncompactedRequestWithinBudget(t *testing.T) {
+	for _, custom := range []bool{false, true} {
+		for _, tc := range []struct {
+			size, limit int
+			overBudget  bool
+		}{
+			{12000, 30000, false},
+			{20000, 30000, false},
+			{20000, 21000, true},
+		} {
+			t.Run(fmt.Sprintf("custom=%t/size=%d/limit=%d", custom, tc.size, tc.limit), func(t *testing.T) {
+				const head, tail = "ORIGINAL_HEAD", "REQUIRED_TAIL"
+				request := head + strings.Repeat("x", tc.size-len(head)-len(tail)) + tail
+				correction := "FOLLOW_THE_CONSTRAINT" + strings.Repeat("y", 1024)
+				a, _ := recordedAgent(t, nil, nil)
+				requests := 0
+				a.backend = inferenceFunc(func(ctx context.Context, r provider.Request, _ provider.Options, _ provider.Observer) (provider.Result, error) {
+					requests++
+					input := fmt.Sprintf("%+v", r.Input)
+					switch requests {
+					case 2:
+						if !strings.Contains(input, request) {
+							t.Fatal("original request was truncated before steering")
+						}
+						if err := a.SubmitControl("steer", correction); err != nil {
+							t.Fatal(err)
+						}
+						return provider.Result{}, ctx.Err()
+					case 3:
+						if r.PreviousResponseID != "" || !strings.Contains(input, correction) {
+							t.Fatal("steering retained the previous response or lost the correction")
+						}
+						if strings.Count(input, request) != 1 || strings.Contains(input, "[truncated]") {
+							t.Fatalf("rebuilt input did not preserve the original request exactly once: tail=%t", strings.Contains(input, tail))
+						}
+					}
+					return provider.Result{Response: finishResponse()}, nil
+				})
+				a.maxTurnContextBytes = tc.limit
+				if custom {
+					a.useCustomFixture()
+					a.maxCustomTurnInputBytes = tc.limit
+				}
+				if err := a.RunTurn(t.Context(), "first turn"); err != nil {
+					t.Fatal(err)
+				}
+				err := a.RunTurn(t.Context(), request)
+				if tc.overBudget {
+					if err == nil || !strings.Contains(err.Error(), fmt.Sprintf("context exceeds %d byte", tc.limit)) || requests != 2 {
+						t.Fatalf("over-budget steering: requests=%d error=%v", requests, err)
+					}
+				} else if err != nil || requests != 3 {
+					t.Fatalf("steering: requests=%d error=%v", requests, err)
+				}
+				if a.session.ContextCompaction != nil || a.session.Messages[2].Content != truncateSessionMessage(request) {
+					t.Fatal("steering changed the saved conversation preview")
+				}
+			})
+		}
+	}
+}
+
 func TestSteeringContextRetainsGoalCompletedToolAndOriginalReference(t *testing.T) {
 	a, _ := recordedAgent(t, nil, nil)
 	w := a.execution.workspace

@@ -209,6 +209,13 @@ func inspectRequest(ctx context.Context, db *taskstore.Store, h *taskstore.Histo
 					return r, err
 				}
 				r.Request = input.Request
+				if len(input.References) > 0 {
+					refs, err := json.Marshal(input.References)
+					if err != nil {
+						return r, err
+					}
+					r.inputs = append(r.inputs, "references:"+digest(refs))
+				}
 			}
 		case "context.snapshot":
 			var d struct {

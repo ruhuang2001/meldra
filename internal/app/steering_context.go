@@ -36,7 +36,12 @@ func (a *Agent) steeringContext(ctx context.Context, correction string) (string,
 			return "", err
 		}
 		b.WriteString(recent)
-		conversation, err := a.compactionConversation(ctx, a.session)
+		var conversation string
+		if e := a.execution; artifact == nil && e != nil && e.db != nil && e.requestSequence > 0 {
+			conversation, err = a.recordedConversation(ctx, a.session, e.requestSequence-1)
+		} else {
+			conversation, err = a.compactionConversation(ctx, a.session)
+		}
 		if err != nil {
 			return "", err
 		}

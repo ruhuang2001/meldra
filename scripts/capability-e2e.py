@@ -508,14 +508,19 @@ def reference_resume(binary, output):
         assert len(records) == 1, records
         task_id = records[0]['task']['id']
         write(case.workspace / 'large.txt', 'CURRENT_FILE_DIFFERENT_MARKER\n')
+        for index, ref in enumerate(('@missing.txt', '@large.txt:2-3')):
+            rejected = case.run(['task', 'resume', task_id, '--prompt', 'REJECTED_REQUEST ' + ref],
+                                label=f'invalid-reference-{index}', success=False)
+            assert rejected.returncode == 1 and 'reference' in rejected.stderr and len(case.requests) == 1
         case.steps.append({})
         case.run(['task', 'resume', task_id, '--prompt', 'Compare the original submitted attachment.'], label='resume')
         assert len(case.requests) == 2, case.requests
         request = text(case.requests[1])
         assert 'ORIGINAL_ATTACHMENT_TAIL_MARKER' in request, 'resume lost historical attachment'
         assert 'CURRENT_FILE_DIFFERENT_MARKER' not in request, 'resume silently replaced submitted snapshot'
+        assert 'REJECTED_REQUEST' not in request, 'resume replayed an invalid reference'
         records = case.audit()
-        assert len(records) == 1 and len(records[0]['runs']) == 2, records
+        assert [run['status'] for run in records[0]['runs']] == ['succeeded', 'failed', 'failed', 'succeeded']
         case.complete()
 
 
@@ -600,18 +605,21 @@ def terminal_exit(binary, output):
 
 def control_stop(binary, output, terminal=False):
     name = 'stop-' + ('pty' if terminal else 'line')
-    with Case(binary, output, name, [{'stream_wait': True}, {}]) as case:
-        with Interactive(case, terminal) as client:
+    steps = [{'calls': [edit('written.txt', 'PROOF_OF_FILE_EDIT')]}, {'stream_wait': True}, {}]
+    with Case(binary, output, name, steps) as case:
+        with Interactive(case, terminal, ['--permissions', 'workspace-edit']) as client:
             client.wait('CAPABILITY_PARTIAL_STREAM')
-            case.wait_requests(1)
+            assert (case.workspace / 'written.txt').read_text() == 'PROOF_OF_FILE_EDIT'
             client.send('/stop')
             assert case.cancelled.wait(10), 'stop did not cancel active inference'
             client.send('FOLLOWUP_AFTER_STOP')
-            case.wait_requests(2)
+            case.wait_requests(3)
             client.wait('CAPABILITY_COMPLETE')
-            assert 'FOLLOWUP_AFTER_STOP' in text(case.requests[1]), case.requests[1]
+            followup = text(case.requests[2]['input'])
+            assert 'FOLLOWUP_AFTER_STOP' in followup and 'edit_file: succeeded' in followup and 'PROOF_OF_FILE_EDIT' in followup, followup
             client.finish()
-        case.audit()
+        call, = case.audit()[0]['tool_calls']
+        assert call['name'] == 'edit_file' and call['status'] == 'succeeded'
         case.complete()
 
 def control_steer(binary, output, terminal=False):

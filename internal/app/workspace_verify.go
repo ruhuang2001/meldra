@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 )
@@ -115,12 +116,13 @@ func (w *Workspace) verificationCommands(preset string) ([]verificationCommand, 
 		case "build":
 			commands = append(commands, verificationCommand{command: "go", args: []string{"build", "./..."}})
 		case "format":
-			args, err := w.goFormatArgs()
+			paths, err := w.goFormatPaths()
 			if err != nil {
 				return nil, err
 			}
-			if len(args) > 1 {
-				commands = append(commands, verificationCommand{command: "gofmt", args: args})
+			slices.Sort(paths)
+			for batch := range slices.Chunk(paths, maxCommandArgs-2) {
+				commands = append(commands, verificationCommand{command: "gofmt", args: append([]string{"-d"}, batch...)})
 			}
 		}
 	}
@@ -261,16 +263,16 @@ func nodeVerificationScript(preset string, scripts map[string]string) string {
 	return ""
 }
 
-func (w *Workspace) goFormatArgs() ([]string, error) {
-	args := []string{"-d"}
+func (w *Workspace) goFormatPaths() ([]string, error) {
+	var paths []string
 	err := w.walk(w.root, func(path string, d fs.DirEntry, err error) error {
 		if err == nil && !d.IsDir() && d.Type()&os.ModeSymlink == 0 && strings.HasSuffix(path, ".go") {
 			rel, _ := filepath.Rel(w.root, path)
-			args = append(args, rel)
+			paths = append(paths, rel)
 		}
 		return err
 	})
-	return args, err
+	return paths, err
 }
 
 func (w *Workspace) gitReview(raw json.RawMessage) (string, error) {

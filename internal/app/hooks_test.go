@@ -106,7 +106,7 @@ func TestRejectedPromptNeverBecomesRecoveredOrCompactedInput(t *testing.T) {
 	if err != nil || record.Goal != goal || requests != 2 {
 		t.Fatalf("goal=%q requests=%d err=%v", record.Goal, requests, err)
 	}
-	if err := a.execution.startRun(t.Context(), ""); err != nil {
+	if err := a.execution.startRun(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	defer a.execution.finish(t.Context(), nil)
@@ -181,7 +181,7 @@ case "$input" in *DENIED_CORRECTION*) echo 'not allowed' >&2; exit 2;; *'admitte
 	if err := a.RunTurn(t.Context(), "resume"); err != nil {
 		t.Fatal(err)
 	}
-	if err := a.execution.startRun(t.Context(), ""); err != nil {
+	if err := a.execution.startRun(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	defer a.execution.finish(t.Context(), nil)

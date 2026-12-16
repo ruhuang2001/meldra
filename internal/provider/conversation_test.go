@@ -373,6 +373,14 @@ func TestToolContentWireAndCompaction(t *testing.T) {
 	if got.Type != "function_call_output" || got.CallID != "screenshot-call" || len(got.Output) != 3 || got.Output[0].Text != "before" || got.Output[1].Type != "input_image" || got.Output[1].ImageURL != "data:image/png;base64,AQID" || got.Output[2].Text != "after" {
 		t.Fatalf("wrong multimodal tool result: %s", encoded)
 	}
+	call := FunctionCall(OutputItem{Type: "function_call", Name: "screenshot", Arguments: `{}`, CallID: got.CallID})
+	chat, err := chatMessages("", ItemsInput(Items{call, item}))
+	if err != nil || len(chat) != 3 || chat[0].OfAssistant == nil || len(chat[0].OfAssistant.ToolCalls) != 1 || chat[1].OfTool == nil || chat[2].OfUser == nil {
+		t.Fatalf("lost approved tool exchange in Chat Completions: %v, %v", chat, err)
+	}
+	if chat[0].OfAssistant.ToolCalls[0].OfFunction.ID != got.CallID || chat[1].OfTool.ToolCallID != got.CallID || !bytes.Contains(mustMarshalConversation(t, chat[2]), []byte(got.Output[1].ImageURL)) {
+		t.Fatal("approved call lost its ID or image on fallback to Chat Completions")
+	}
 	bounded, _, compacted, err := boundCustomTurnInput(wireItems(Items{item}), len(encoded)-10)
 	if err != nil || !compacted {
 		t.Fatalf("compaction: %v, %v", compacted, err)

@@ -12,16 +12,28 @@ import (
 	"time"
 )
 
-func (w *Workspace) editFile(raw json.RawMessage) (string, error) {
+func (c *changeInput) UnmarshalJSON(raw []byte) error {
 	var in struct {
-		Path   string `json:"path"`
-		OldStr string `json:"old_str"`
-		NewStr string `json:"new_str"`
+		Path   *string `json:"path"`
+		OldStr *string `json:"old_str"`
+		NewStr *string `json:"new_str"`
 	}
 	if err := decodeToolInput(raw, &in, "path", "old_str", "new_str"); err != nil {
+		return err
+	}
+	if in.Path == nil || in.OldStr == nil || in.NewStr == nil {
+		return fmt.Errorf("path, old_str and new_str must be strings, not null")
+	}
+	*c = changeInput{*in.Path, *in.OldStr, *in.NewStr}
+	return nil
+}
+
+func (w *Workspace) editFile(raw json.RawMessage) (string, error) {
+	var in changeInput
+	if err := json.Unmarshal(raw, &in); err != nil {
 		return "", err
 	}
-	return w.applyInputs([]changeInput{{in.Path, in.OldStr, in.NewStr}})
+	return w.applyInputs([]changeInput{in})
 }
 
 func (w *Workspace) applyPatch(raw json.RawMessage) (string, error) {
@@ -103,9 +115,6 @@ func (w *Workspace) prepareUnifiedPatch(patch string) ([]fileChange, error) {
 		if err != nil {
 			return nil, fmt.Errorf("apply patch to %s: %w", path, err)
 		}
-		if file.oldPath == "/dev/null" && len(after) > 0 {
-			after = append(after, '\n')
-		}
 		if file.newPath == "/dev/null" && len(after) != 0 {
 			return nil, fmt.Errorf("deletion patch for %s does not remove the entire file", path)
 		}
@@ -159,7 +168,7 @@ func (w *Workspace) preparePatchRename(file filePatch, seen map[string]bool, bud
 		return nil, err
 	}
 	return []fileChange{
-		{path: oldResolved, before: before, after: before, existed: true, afterExists: false, mode: mode},
+		{path: oldResolved, before: before, existed: true, afterExists: false, mode: mode},
 		{path: newResolved, before: existing, after: after, existed: false, afterExists: true, mode: mode},
 	}, nil
 }
@@ -199,14 +208,18 @@ func (w *Workspace) prepare(inputs []changeInput) ([]fileChange, error) {
 				return nil, fmt.Errorf("empty old_str is only for creation")
 			}
 			contents := string(b)
-			n := strings.Count(contents, in.OldStr)
-			if n != 1 {
+			prefix, suffix, found := strings.Cut(contents, in.OldStr)
+			if !found || strings.Contains(contents[len(prefix)+1:], in.OldStr) {
+				n := strings.Count(contents, in.OldStr)
+				if n == 1 {
+					return nil, fmt.Errorf("old_str must occur exactly once (overlapping matches)")
+				}
 				return nil, fmt.Errorf("old_str must occur exactly once (found %d)", n)
 			}
 			if len(b)-len(in.OldStr)+len(in.NewStr) > maxEditableFileBytes {
 				return nil, fmt.Errorf("replacement for %q exceeds the %d byte editable-file limit", in.Path, maxEditableFileBytes)
 			}
-			after := []byte(strings.Replace(contents, in.OldStr, in.NewStr, 1))
+			after := []byte(prefix + in.NewStr + suffix)
 			if err := budget.add(len(b), len(after)); err != nil {
 				return nil, err
 			}
@@ -438,8 +451,13 @@ func (w *Workspace) writeChanges(changes []fileChange, reverse bool) error {
 	if err := w.processWriteConflict("apply_patch", nil); err != nil {
 		return err
 	}
-	if err := w.validateChangePreimages(changes, reverse); err != nil {
-		return err
+	if len(changes) > 1 {
+		if err := w.validateChangePreimages(changes, reverse); err != nil {
+			return err
+		}
+		if err := w.checkChangeAliases(changes); err != nil {
+			return err
+		}
 	}
 	done := []fileChange{}
 	createdDirs := []string{}
@@ -455,13 +473,8 @@ func (w *Workspace) writeChanges(changes []fileChange, reverse bool) error {
 			data = c.before
 			exists = c.existed
 		}
-		resolved, err := w.resolve(c.path, true)
-		if err != nil || resolved != c.path {
-			rollbackErr := w.rollback(done, reverse, createdDirs)
-			if err != nil {
-				return combineRollbackError(err, rollbackErr)
-			}
-			return combineRollbackError(fmt.Errorf("target path changed during write"), rollbackErr)
+		if err := w.validateChangePreimages(changes[index:index+1], reverse); err != nil {
+			return combineRollbackError(err, w.rollback(done, reverse, createdDirs))
 		}
 		tool.Observe(w.ctx, func(o *tool.Observation) { o.Started = true })
 		if exists {
@@ -495,6 +508,49 @@ func (w *Workspace) writeChanges(changes []fileChange, reverse bool) error {
 		}
 	}
 	return nil
+}
+
+func (w *Workspace) checkChangeAliases(changes []fileChange) error {
+	seen := make([]os.FileInfo, len(changes))
+	for i, change := range changes {
+		info, err := os.Lstat(change.path)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		for j, prior := range seen[:i] {
+			alias := info != nil && prior != nil && os.SameFile(info, prior)
+			if info == nil && prior == nil && strings.EqualFold(change.path, changes[j].path) {
+				alias, err = w.missingPathsAlias(change.path, changes[j].path)
+				if err != nil {
+					return err
+				}
+			}
+			if alias {
+				return fmt.Errorf("duplicate target paths %q and %q", changes[j].path, change.path)
+			}
+		}
+		seen[i] = info
+	}
+	return nil
+}
+
+func (w *Workspace) missingPathsAlias(a, b string) (bool, error) {
+	for {
+		a, b = filepath.Dir(a), filepath.Dir(b)
+		probe, err := os.CreateTemp(a, ".meldra-write-*.tmp")
+		if errors.Is(err, os.ErrNotExist) && !strings.EqualFold(a, w.root) {
+			continue
+		}
+		if err != nil {
+			return false, err
+		}
+		original, statErr := probe.Stat()
+		other, lookupErr := os.Lstat(filepath.Join(b, strings.ToUpper(filepath.Base(probe.Name()))))
+		if errors.Is(lookupErr, os.ErrNotExist) {
+			lookupErr = nil
+		}
+		return os.SameFile(original, other), errors.Join(statErr, lookupErr, probe.Close(), os.Remove(probe.Name()))
+	}
 }
 
 func (w *Workspace) validateChangePreimages(changes []fileChange, reverse bool) error {

@@ -233,9 +233,12 @@ func (w *Workspace) walkSkippingBounded(start string, maxEntries int, fn fs.Walk
 				if visited > maxEntries {
 					return errWalkBounded
 				}
+				if strings.EqualFold(entry.Name(), ".git") {
+					continue
+				}
 				path := filepath.Join(directory, entry.Name())
-				if entry.IsDir() && (strings.EqualFold(entry.Name(), ".git") || dependencyDirectory(entry.Name())) {
-					if onSkip != nil && !strings.EqualFold(entry.Name(), ".git") {
+				if entry.IsDir() && dependencyDirectory(entry.Name()) {
+					if onSkip != nil {
 						onSkip(path)
 					}
 					continue

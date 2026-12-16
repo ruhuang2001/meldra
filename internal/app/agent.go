@@ -246,14 +246,11 @@ func (a *Agent) Run(ctx context.Context) (runErr error) {
 				a.emitNotice("Prompt blocked by hook: " + sanitizeTerminalText(blocked.reason))
 				continue
 			}
-			if errors.Is(err, errTurnStopped) && onlyError(err, errTurnStopped, context.Canceled) {
-				a.emitNotice("Turn stopped")
-				continue
-			}
 			if ctx.Err() != nil && onlyError(err, ctx.Err()) {
 				return nil
 			}
-			if a.interactiveRecovery && ctx.Err() == nil && recoverableModelFailure(err) {
+			stopped := errors.Is(err, errTurnStopped) && onlyError(err, errTurnStopped, context.Canceled)
+			if stopped || a.interactiveRecovery && ctx.Err() == nil && recoverableModelFailure(err) {
 				a.previousResponseID = ""
 				if a.session != nil {
 					a.session.PreviousResponseID = ""
@@ -262,7 +259,11 @@ func (a *Agent) Run(ctx context.Context) (runErr error) {
 				if a.execution != nil {
 					a.execution.resume = true
 				}
-				a.emit(UIEvent{Kind: UIEventError, Text: "Turn failed: " + err.Error() + "\nYou can send another message. Completed actions were not rolled back."})
+				if stopped {
+					a.emitNotice("Turn stopped")
+				} else {
+					a.emit(UIEvent{Kind: UIEventError, Text: "Turn failed: " + err.Error() + "\nYou can send another message. Completed actions were not rolled back."})
+				}
 				continue
 			}
 			return err
@@ -388,23 +389,15 @@ func (a *Agent) RunTurn(ctx context.Context, userInput string) (err error) {
 	var resumeTask task.Task
 	var resumeRunID string
 	if a.execution != nil {
-		c.mu.Lock()
-		a.execution.requestControlID = ""
-		a.execution.requestControlRefs = nil
-		if selected != nil {
-			a.execution.requestControlID = selected.ID
-			a.execution.requestControlRefs = selected.References
-		}
-		c.mu.Unlock()
 		if a.session != nil {
 			a.session.Mode, a.session.Permissions, a.session.PolicyGeneration = a.policy.snapshot()
 		}
 		a.execution.config.Budgets = a.requestBudgets()
 		if a.execution.resume && a.hooks != nil && a.hooks.has(hookEventUserPromptSubmit) {
-			resumeTask, err = a.execution.prepareTask(ctx, "")
+			resumeTask, err = a.execution.prepareTask(ctx)
 			resumeRunID = taskstore.NewID()
 		} else {
-			err = a.execution.startRun(ctx, userInput)
+			err = a.execution.startRun(ctx)
 		}
 		if err != nil {
 			return err
@@ -454,11 +447,6 @@ func (a *Agent) RunTurn(ctx context.Context, userInput string) (err error) {
 		startTurn()
 	}
 	a.turnHookContext = promptHook.additionalContext
-	if a.execution != nil {
-		if err := a.execution.admit(ctx, userInput); err != nil {
-			return err
-		}
-	}
 	if a.workspace != nil {
 		stopPresentation := a.startCommandPresentation(ctx)
 		defer stopPresentation()
@@ -467,10 +455,11 @@ func (a *Agent) RunTurn(ctx context.Context, userInput string) (err error) {
 		}
 		defer func() { err = errors.Join(err, a.workspace.closeProcesses()) }()
 	}
-	var requestInput string
+	var requestInput, controlID string
 	var references []ReferenceSnapshot
 	c.mu.Lock()
 	if selected != nil {
+		controlID = selected.ID
 		requestInput, references, err = a.prepareControlReferences(ctx, *selected)
 	} else {
 		requestInput, references, err = a.prepareReferences(ctx, userInput)
@@ -478,6 +467,11 @@ func (a *Agent) RunTurn(ctx context.Context, userInput string) (err error) {
 	c.mu.Unlock()
 	if err != nil {
 		return err
+	}
+	if a.execution != nil {
+		if err := a.execution.recordRequest(ctx, userInput, controlID, references); err != nil {
+			return err
+		}
 	}
 	a.emit(UIEvent{Kind: UIEventUserMessage, Text: userInput})
 	a.emit(UIEvent{Kind: UIEventStatus, Text: "Thinking"})
@@ -502,9 +496,7 @@ func (a *Agent) RunTurn(ctx context.Context, userInput string) (err error) {
 		a.session.appendMessage("user", userInput)
 		a.session.ensureTitle()
 		a.session.Messages[len(a.session.Messages)-1].References = references
-		if selected != nil {
-			a.session.Messages[len(a.session.Messages)-1].ControlID = selected.ID
-		}
+		a.session.Messages[len(a.session.Messages)-1].ControlID = controlID
 		if a.execution != nil {
 			a.session.LastRequestSequence = a.execution.requestSequence
 			a.session.Messages[len(a.session.Messages)-1].RequestSequence = a.execution.requestSequence
@@ -517,9 +509,15 @@ func (a *Agent) RunTurn(ctx context.Context, userInput string) (err error) {
 	if err := a.settleSelected("control.applied"); err != nil {
 		return err
 	}
-	if a.execution != nil && a.execution.resumeCall != nil {
+	input, customBaseURLInput, err := a.userInferenceInput(ctx, modelInput, references)
+	if err != nil {
+		return err
+	}
+	approved := a.execution != nil && a.execution.resumeCall != nil
+	if approved {
 		call := a.execution.resumeCall
-		results := a.executeToolCallsContext(ctx, []provider.OutputItem{{Type: "function_call", CallID: "approved_" + call.ID, Name: call.Name, Arguments: string(call.Arguments)}}, "approval_"+call.ID)
+		invocation := provider.OutputItem{Type: "function_call", CallID: "approved_" + call.ID, Name: call.Name, Arguments: string(call.Arguments)}
+		results := a.executeToolCallsContext(ctx, []provider.OutputItem{invocation}, "approval_"+call.ID)
 		if a.toolFailure != nil {
 			return a.toolFailure
 		}
@@ -527,24 +525,30 @@ func (a *Agent) RunTurn(ctx context.Context, userInput string) (err error) {
 			return fmt.Errorf("approved operation could not be revalidated; request a new approval")
 		}
 		a.execution.resumeCall = nil
-		encoded, _ := json.Marshal(results)
-		modelInput += "\nExplicitly approved operation outcome (execution evidence):\n" + string(encoded)
-	}
-	input, customBaseURLInput, err := a.userInferenceInput(ctx, modelInput, references)
-	if err != nil {
-		return err
+		customBaseURLInput = append(customBaseURLInput, provider.FunctionCall(invocation))
+		customBaseURLInput = append(customBaseURLInput, results...)
 	}
 
 	promptBytes := len(measured)
 	calibrated := false
 	stopHookActive := false
 	metrics := UIMetrics{}
-	if caps := a.capabilities(); !caps.PreviousResponse {
-		bounded, contextBytes, _, err := caps.Protocol.BoundInput(customBaseURLInput, a.customTurnInputLimit())
+	if caps := a.capabilities(); approved || !caps.PreviousResponse {
+		limit := a.customTurnInputLimit()
+		if caps.PreviousResponse {
+			limit = a.turnContextLimit()
+		}
+		bounded, contextBytes, compacted, err := caps.Protocol.BoundInput(customBaseURLInput, limit)
 		if err != nil {
-			return fmt.Errorf("initial custom-provider context: %w", err)
+			return fmt.Errorf("initial provider context: %w", err)
 		}
 		customBaseURLInput = bounded
+		if approved {
+			input = provider.ItemsInput(bounded)
+			if compacted {
+				a.emitNotice("Approved tool output was omitted to stay within the context budget. Inspect the task record for details.")
+			}
+		}
 		metrics.ContextBytes = contextBytes
 	}
 	a.emitMetrics(metrics)

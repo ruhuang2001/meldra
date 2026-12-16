@@ -1,6 +1,7 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -128,6 +129,126 @@ func TestGitCommitRejectsUnapprovedOrChangedState(t *testing.T) {
 				t.Fatal("rejected commit mutated repository")
 			}
 		})
+	}
+}
+
+func TestGitCommitBindsHeadTarget(t *testing.T) {
+	for _, scenario := range []string{"switch", "detach", "reattach", "stay detached"} {
+		t.Run(scenario, func(t *testing.T) {
+			t.Parallel()
+			root, git := commitFixture(t)
+			git("checkout", "-q", "-B", "reviewed")
+			head := git("rev-parse", "HEAD")
+			target := "refs/heads/reviewed"
+			if scenario == "reattach" || scenario == "stay detached" {
+				git("checkout", "-q", "--detach", "HEAD")
+				target = "detached HEAD"
+			}
+			w, _ := testWorkspace(t, root, "", false)
+			w.SetApprovalFunc(func(_ context.Context, request ApprovalRequest) bool {
+				for _, want := range []string{target, strings.TrimSpace(head)} {
+					if !strings.Contains(request.Detail, want) || !bytes.Contains(request.WorkspaceState, []byte(want)) {
+						t.Errorf("missing approval evidence %q", want)
+					}
+				}
+				switch scenario {
+				case "switch":
+					git("checkout", "-q", "-B", "elsewhere")
+				case "detach":
+					git("checkout", "-q", "--detach", "HEAD")
+				case "reattach":
+					git("checkout", "-q", "reviewed")
+				}
+				return true
+			})
+			_, err := callTool(t, w, "git_commit", gitCommitInput{[]string{"selected.txt"}, "checkpoint"})
+			if scenario == "stay detached" {
+				if err != nil || git("show", "HEAD:selected.txt") != "selected.txt after\n" || git("rev-parse", "reviewed") != head {
+					t.Fatalf("detached commit failed: %v", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), "repository changed after review") || git("rev-parse", "HEAD") != head || git("diff", "--cached") != "" {
+				t.Fatalf("expected rejection before staging after %s: %v", scenario, err)
+			}
+		})
+	}
+}
+
+func TestGitCommitRejectsBranchSwitchAfterStaging(t *testing.T) {
+	root, git := commitFixture(t)
+	git("checkout", "-q", "-B", "reviewed")
+	git("branch", "-f", "elsewhere")
+	head := git("rev-parse", "HEAD")
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	script := fmt.Sprintf(`#!/bin/sh
+for arg do
+  if [ "$arg" = add ]; then
+    %[1]q "$@" && exec %[1]q symbolic-ref HEAD refs/heads/elsewhere
+    exit 1
+  fi
+done
+exec %[1]q "$@"
+`, realGit)
+	writeFileMode(t, filepath.Join(bin, "git"), script, 0o700)
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	w, _ := testWorkspace(t, root, "", true)
+	_, err = callTool(t, w, "git_commit", gitCommitInput{[]string{"selected.txt"}, "checkpoint"})
+	if err == nil || git("symbolic-ref", "HEAD") != "refs/heads/elsewhere\n" || git("rev-parse", "HEAD") != head || git("diff", "--cached", "--name-only") != "selected.txt\n" {
+		t.Fatalf("branch switch after git add did not stop commit: %v", err)
+	}
+}
+
+func TestGitCommitResumeRejectsBranchSwitch(t *testing.T) {
+	root, git := commitFixture(t)
+	git("checkout", "-q", "-B", "reviewed")
+	head := git("rev-parse", "HEAD")
+	server := startScriptedResponsesServer(t, func(step int, _ map[string]any) (string, []map[string]any) {
+		if step == 0 {
+			return "resp_commit", []map[string]any{{
+				"type": "function_call", "call_id": "call_commit", "name": "git_commit",
+				"arguments": `{"paths":["selected.txt"],"message":"checkpoint"}`,
+			}}
+		}
+		return "resp_done", []map[string]any{{
+			"type": "message", "id": "msg_done", "role": "assistant", "status": "completed",
+			"content": []map[string]any{{"type": "output_text", "text": "done"}},
+		}}
+	})
+	testPluginProviderConfig(t, testPluginPaths(t), server.URL)
+	var out bytes.Buffer
+	err := runCLIContext(t.Context(), []string{"--mode", "build", "--workspace", root, "--output-format", "stream-json", "--prompt", "commit selected.txt"}, strings.NewReader(""), &out)
+	if cliExitCode(err) != 3 {
+		t.Fatalf("expected pending approval: %v\n%s", err, &out)
+	}
+	var taskID, hash string
+	for line := range strings.SplitSeq(strings.TrimSpace(out.String()), "\n") {
+		var event struct {
+			Kind   string `json:"kind"`
+			TaskID string `json:"task_id"`
+			Data   struct {
+				DetailHash string `json:"detail_hash"`
+			} `json:"data"`
+		}
+		if err := json.Unmarshal([]byte(line), &event); err != nil {
+			t.Fatal(err)
+		}
+		if event.Kind == "approval_required" {
+			taskID, hash = event.TaskID, event.Data.DetailHash
+		}
+	}
+	if taskID == "" || hash == "" {
+		t.Fatalf("missing approval: %s", &out)
+	}
+	git("checkout", "-q", "-B", "elsewhere")
+	out.Reset()
+	err = runCLIContext(t.Context(), []string{"task", "resume", taskID, "--approve-detail-hash", hash}, strings.NewReader(""), &out)
+	if err == nil || !strings.Contains(err.Error(), "new approval") || git("rev-parse", "HEAD") != head || git("diff", "--cached") != "" {
+		t.Fatalf("wrong-branch resume: %v\n%s", err, &out)
 	}
 }
 

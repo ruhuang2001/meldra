@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 
@@ -14,6 +15,13 @@ import (
 const mcpContentManifest = "mcp-content-v1.json"
 
 func mcpToolResult(ctx context.Context, result *mcp.CallToolResult) (string, error) {
+	const omission = "[Some MCP content was omitted by validation or size limits; do not claim it was inspected.]"
+	limit := maxToolOutput
+	var failure error
+	if result.IsError {
+		failure = errors.New("MCP tool failed")
+		limit -= len("\nError: ") + len(failure.Error())
+	}
 	clean := *result
 	clean.Content = slices.Clone(result.Content)
 	var parts []tool.ContentPart
@@ -21,7 +29,7 @@ func mcpToolResult(ctx context.Context, result *mcp.CallToolResult) (string, err
 	total, textBytes := 0, 0
 	omitted := false
 	addText := func(text string) {
-		remaining := maxToolOutput - textBytes
+		remaining := limit - len(omission) - textBytes
 		if len(text) > remaining {
 			omitted = true
 			text = truncateUTF8(text, remaining, " [text omitted]")
@@ -89,7 +97,7 @@ func mcpToolResult(ctx context.Context, result *mcp.CallToolResult) (string, err
 		}
 		addText("MCP result metadata: " + string(encoded))
 		if omitted {
-			parts = append(parts, tool.ContentPart{Text: "[Some MCP content was omitted by validation or size limits; do not claim it was inspected.]"})
+			parts = append(parts, tool.ContentPart{Text: omission})
 		}
 		manifest, err := json.Marshal(parts)
 		if err != nil {
@@ -100,7 +108,7 @@ func mcpToolResult(ctx context.Context, result *mcp.CallToolResult) (string, err
 	} else {
 		parts = nil
 	}
-	output := capText(string(data))
+	output := truncateUTF8Text(string(data), limit, false)
 	tool.Observe(ctx, func(o *tool.Observation) {
 		o.Result.Status = tool.Succeeded
 		if result.IsError {
@@ -108,12 +116,9 @@ func mcpToolResult(ctx context.Context, result *mcp.CallToolResult) (string, err
 		}
 		o.Result.Content = parts
 		o.Result.Attachments = attachments
-		o.Result.Truncated = omitted || truncated || len(data) > maxToolOutput
+		o.Result.Truncated = omitted || truncated || len(data) > limit
 	})
-	if result.IsError {
-		return output, fmt.Errorf("MCP tool failed: %s", output)
-	}
-	return output, nil
+	return output, failure
 }
 
 func (e *taskExecution) restoreMCPContent(ctx context.Context, result task.Result) ([]tool.ContentPart, error) {

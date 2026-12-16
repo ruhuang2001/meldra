@@ -143,15 +143,18 @@ func (a *Agent) compactionConversation(ctx context.Context, session *Session) (s
 	if session.ContextCompaction == nil {
 		return session.resumeContext(), nil
 	}
+	return a.recordedConversation(ctx, session, 0)
+}
+
+func (a *Agent) recordedConversation(ctx context.Context, session *Session, after int64) (string, error) {
 	next := *session
 	next.Messages = slices.Clone(session.Messages)
 	wanted := map[int64]int{}
 	for i, message := range next.Messages {
-		if message.Role == "user" && message.RequestSequence > 0 && strings.HasSuffix(message.Content, sessionMessageTruncationSuffix) {
+		if message.Role == "user" && message.RequestSequence > after && strings.HasSuffix(message.Content, sessionMessageTruncationSuffix) {
 			wanted[message.RequestSequence] = i
 		}
 	}
-	var after int64
 	for len(wanted) > 0 {
 		events, err := a.execution.db.RequestEvents(ctx, session.ID, after, 100)
 		if err != nil {

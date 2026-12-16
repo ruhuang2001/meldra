@@ -419,6 +419,24 @@ def compact_controls(binary, output):
         assert not compactions(ledger(case))
         assert not snapshot(case)[1].get('summary')
         case.complete()
+    with Case(binary, output, 'threshold-summary-stop', [{'text': 'A' * 6500 + ' FIRST_READY'},
+              {'text': 'B' * 6500 + ' SECOND_READY'}, dict(summary('UNUSED'), wait=True),
+              summary('RECOVERED_SUMMARY'), {'text': 'THRESHOLD_STOP_FINISHED'}]) as case:
+        case.configure(max_turn_context_bytes=24000, compact_threshold_percent=50)
+        with Interactive(case) as client:
+            client.wait('FIRST_READY')
+            wait_snapshot(case, client, lambda value: len(value.get('messages', [])) == 2)
+            turn(case, client, 'Second threshold request.', 'SECOND_READY', 4)
+            client.send('GOAL_DURING_AUTO_COMPACTION')
+            case.wait_requests(3)
+            client.send('/stop')
+            assert case.cancelled.wait(10), 'stop did not cancel automatic summary inference'
+            client.wait('Turn stopped')
+            client.send('Continue after stop.')
+            client.wait('THRESHOLD_STOP_FINISHED')
+            assert 'GOAL_DURING_AUTO_COMPACTION' in json.dumps(case.requests[-1]['input'])
+            client.finish()
+        case.complete()
 
 
 def validation(binary, output):

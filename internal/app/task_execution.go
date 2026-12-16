@@ -28,10 +28,7 @@ type taskExecution struct {
 	resumeCall         *task.ToolCall
 	approvalMatched    bool
 	permissionReviewed bool
-	requestControlID   string
-	requestControlRefs []ReferenceSnapshot
 	requestSequence    int64
-	requestAdmitted    bool
 	paused             bool
 	paths              ConfigPaths
 	workspace          *Workspace
@@ -71,24 +68,20 @@ func providerIdentity(base string) string {
 }
 
 func (e *taskExecution) begin(ctx context.Context, goal string) error {
-	if err := e.startRun(ctx, goal); err != nil {
-		return err
-	}
-	return e.admit(ctx, goal)
-}
-
-func (e *taskExecution) admit(ctx context.Context, goal string) error {
 	if err := validateUserRequest(goal); err != nil {
 		return err
 	}
-	if err := e.recordRequest(ctx, goal); err != nil {
+	if err := e.startRun(ctx); err != nil {
+		return err
+	}
+	if err := e.recordRequest(ctx, goal, "", nil); err != nil {
 		return errors.Join(err, e.finish(ctx, err))
 	}
 	return nil
 }
 
-func (e *taskExecution) startRun(ctx context.Context, goal string) error {
-	record, err := e.prepareTask(ctx, goal)
+func (e *taskExecution) startRun(ctx context.Context) error {
+	record, err := e.prepareTask(ctx)
 	if err != nil {
 		return err
 	}
@@ -98,7 +91,7 @@ func (e *taskExecution) startRun(ctx context.Context, goal string) error {
 	return nil
 }
 
-func (e *taskExecution) prepareTask(ctx context.Context, goal string) (record task.Task, err error) {
+func (e *taskExecution) prepareTask(ctx context.Context) (record task.Task, err error) {
 	e.run = task.Run{}
 	e.err = nil
 	e.requestSequence = 0
@@ -203,7 +196,6 @@ func (e *taskExecution) startPreparedRun(ctx context.Context, record task.Task, 
 	}
 	e.run = run
 	e.resume = false
-	e.requestAdmitted = false
 	e.session.taskSnapshot = true
 	return nil
 }
@@ -218,11 +210,8 @@ func validateUserRequest(goal string) error {
 	return nil
 }
 
-func (e *taskExecution) recordRequest(ctx context.Context, goal string) error {
-	if e.requestAdmitted {
-		return nil
-	}
-	request := recordedUserRequest{Request: truncateSessionMessage(goal), ControlID: e.requestControlID, References: e.requestControlRefs}
+func (e *taskExecution) recordRequest(ctx context.Context, goal, controlID string, refs []ReferenceSnapshot) error {
+	request := recordedUserRequest{Request: truncateSessionMessage(goal), ControlID: controlID, References: refs}
 	if len(goal) > maxSessionMessageBytes {
 		ref, artifactErr := e.db.PutArtifact(ctx, e.lease, e.session.ID, "user-request.txt", []byte(goal))
 		if artifactErr != nil {
@@ -243,7 +232,6 @@ func (e *taskExecution) recordRequest(ctx context.Context, goal string) error {
 		return err
 	}
 	e.requestSequence = event.Sequence
-	e.requestAdmitted = true
 	return nil
 }
 

@@ -36,6 +36,8 @@ var errTurnStopped = errors.New("turn stopped by user")
 
 var ErrNoActiveTurn = errors.New("no active turn; submit the text as a normal message")
 
+const maxPendingControls = 32
+
 type turnControl struct {
 	mu              sync.Mutex
 	admissionCtx    context.Context
@@ -53,6 +55,14 @@ type turnControl struct {
 	pending         []ControlRequest
 	selected        *ControlRequest
 	recovered       []ControlRequest
+}
+
+func (c *turnControl) pendingCount() int {
+	n := len(c.pending) + c.checking
+	if c.selected != nil {
+		n++
+	}
+	return n
 }
 
 func (a *Agent) initControl() *turnControl {
@@ -120,14 +130,15 @@ func (a *Agent) prepareControl(kind, text string) (func() error, error) {
 	if !c.active {
 		return nil, ErrNoActiveTurn
 	}
-	if len(c.pending) >= 32 {
+	if kind == "stop" {
+		if errors.Is(context.Cause(c.admissionCtx), errTurnStopped) {
+			return nil, nil
+		}
+	} else if c.pendingCount()+len(c.recovered) >= maxPendingControls {
 		return nil, fmt.Errorf("control queue is full")
 	}
 	r := ControlRequest{ID: taskstore.NewID(), Kind: kind, Text: text}
 	if (kind == "steer" || kind == "queue") && a.hooks.has(hookEventUserPromptSubmit) {
-		if len(c.pending)+c.checking >= 32 {
-			return nil, fmt.Errorf("control queue is full")
-		}
 		ctx := c.admissionCtx
 		payload := c.promptPayload
 		payload.Prompt, payload.TurnID, payload.Meldra.RunID = text, c.runID, c.runID
@@ -518,9 +529,6 @@ func (a *Agent) loadPendingControls() error {
 			delete(outstanding, id)
 		}
 	}
-	if len(c.recovered) > 32 {
-		return fmt.Errorf("recovered control queue exceeds 32 requests")
-	}
 	return nil
 }
 
@@ -528,11 +536,12 @@ func (a *Agent) continueRecovered() bool {
 	c := a.initControl()
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if len(c.recovered) == 0 {
+	n := min(len(c.recovered), maxPendingControls-c.pendingCount())
+	if n <= 0 {
 		return false
 	}
-	c.pending = append(c.pending, c.recovered...)
-	c.recovered = nil
+	c.pending = append(c.pending, c.recovered[:n]...)
+	c.recovered = slices.Delete(c.recovered, 0, n)
 	return true
 }
 

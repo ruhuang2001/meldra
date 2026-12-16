@@ -81,6 +81,8 @@ def mcp_reply(request, log):
         if mode in ('timeout', 'signal'):
             time.sleep(3)
         result = {'content': [{'type': 'text', 'text': 'fixture-error-evidence' if mode == 'error' else ('large-evidence:' + 'x' * 600000 if mode == 'large' else 'fixture-success-evidence')}], 'isError': mode == 'error'}
+        if mode == 'error':
+            result['content'][0]['text'] += '界' * 100000
     if method == 'tools/call' and mode == 'structured':
         result['structuredContent'] = {'nested': {'verified': True, 'number': 42}}
     return {'jsonrpc': '2.0', 'id': request['id'], 'result': result}
@@ -340,7 +342,10 @@ def run_case(binary, output, name, mode='ok', approval='auto', two=False, transp
                     assert any(m.get('params', {}).get('cursor') == 'second' for m in wire), 'pagination cursor missing'
         if mode == 'error':
             assert 'fixture-error-evidence' in json.dumps(calls), 'server error content lost'
-            assert 'fixture-error-evidence' in json.dumps(server.requests), 'server error not returned to model'
+            message, = [item['output'] for item in server.requests[-1]['input'] if item.get('type') == 'function_call_output']
+            assert message.count('fixture-error-evidence') == 1, 'server error content missing or duplicated'
+            assert 'Error: MCP tool failed' in message and '[output truncated]' in message
+            assert len(message.encode()) <= 256 * 1024, 'error exceeded the final output limit'
         if mode in ('drop', 'timeout', 'signal'):
             assert result.returncode != 0 or mode == 'signal', 'unknown outcome did not stop CLI'
             count = len(server.requests)
@@ -520,7 +525,8 @@ def run_serve_case(binary, output, name):
             context('right/new.txt')
             accepted('apply_patch', patch)
 
-            deletion = {'patch': '--- a/left/new.txt\n+++ /dev/null\n@@ -1,2 +0,0 @@\n-left\n-\n', 'changes': None}
+            assert (workspace / 'left/new.txt').read_bytes() == b'left\n'
+            deletion = {'patch': '--- a/left/new.txt\n+++ /dev/null\n@@ -1 +0,0 @@\n-left\n', 'changes': None}
             state = challenge('apply_patch', deletion)
             (workspace / 'left/AGENTS.md').write_text('Left changed during delete approval.\n')
             context('left/new.txt')

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Real-binary regression evidence for exact stream approval review findings."""
 import argparse
+import base64
 import hashlib
 import http.server
 import importlib.util
@@ -18,6 +19,9 @@ spec = importlib.util.spec_from_file_location('capability', Path(__file__).with_
 capability = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(capability)
 Case, write, dump = capability.Case, capability.write, capability.dump
+image_spec = importlib.util.spec_from_file_location('images', Path(__file__).with_name('images-e2e.py'))
+images = importlib.util.module_from_spec(image_spec)
+image_spec.loader.exec_module(images)
 
 
 def approval(result):
@@ -85,6 +89,8 @@ for line in sys.stdin:
     elif method == 'tools/call':
         record(method)
         result = {'content':[{'type':'text','text':'MCP_REPLAY_COMPLETE'}]}
+        if request['params']['arguments'].get('mode') == ' spaced ':
+            result['content'].append({'type':'image','mimeType':'image/png','data':sys.argv[3]})
     elif method == 'resources/read':
         record(method)
         result = {'contents':[{'uri':request['params']['uri'],'text':'RESOURCE_REPLAY_COMPLETE'}]}
@@ -101,6 +107,9 @@ def mcp(binary, output, variant):
         log = case.directory / 'mcp-operations.jsonl'
         config = {'command': sys.executable, 'args': [str(script), 'original', str(log)],
                   'env': {'FIXTURE_CONFIG_SECRET': 'PRIVATE_MCP_CONFIG_CANARY'}, 'env_vars': ['FIXTURE_INHERITED']}
+        if variant == 'tool':
+            image = base64.b64encode(images.png()).decode()
+            config['args'].append(image)
         relative = variant in ('relative','relative-changed')
         if relative:
             executable = write(case.workspace / 'server', '#!/bin/sh\nexec '+sys.executable+' "$@"\n')
@@ -137,6 +146,14 @@ def mcp(binary, output, variant):
         calls = [row for row in operations if row['method'] in ('tools/call', 'resources/read')]
         if success:
             assert len(calls) == 1 and calls[0]['label'] == 'original', operations
+            if variant == 'tool':
+                user, call, result_item = case.requests[-1]['input']
+                assert user['role'] == 'user' and image not in json.dumps(user)
+                assert call['type'] == 'function_call' and call['name'] == name and json.loads(call['arguments']) == args
+                assert call['call_id'] == 'approved_' + records[0]['tool_calls'][0]['id']
+                assert result_item['type'] == 'function_call_output' and result_item['call_id'] == call['call_id']
+                assert [part['image_url'] for part in result_item['output'] if part['type'] == 'input_image'] == ['data:image/png;base64,' + image]
+                assert 'MCP_REPLAY_COMPLETE' in json.dumps(result_item)
         else:
             assert result.returncode == 1 and not calls and len(case.requests) == 1, (result.stdout, operations)
             assert len([row for row in operations if row['method'] == 'startup']) == 1, 'changed server started before rejection'

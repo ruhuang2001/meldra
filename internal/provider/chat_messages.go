@@ -59,7 +59,7 @@ func (i Item) chatMessages() (openai.ChatCompletionMessageParamUnion, *openai.Ch
 			parts = append(parts, openai.ImageContentPart(openai.ChatCompletionContentPartImageImageURLParam{URL: img.URL, Detail: img.Detail}))
 		}
 		message = openai.UserMessage(parts)
-	case itemAssistantTurn:
+	case itemAssistantTurn, itemFunctionCall:
 		assistant := i.chatAssistantParam()
 		message.OfAssistant = &assistant
 	case itemToolOutput:

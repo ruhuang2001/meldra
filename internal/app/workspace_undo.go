@@ -104,20 +104,29 @@ func parseUnifiedPatch(patch string) ([]filePatch, error) {
 				newCount: patchCount(match[4]),
 			}
 			index++
-			for index < len(lines) && !strings.HasPrefix(lines[index], "@@ ") && !strings.HasPrefix(lines[index], "--- ") {
+			oldSeen, newSeen := 0, 0
+			for index < len(lines) {
 				line := lines[index]
-				if line == "" && index == len(lines)-1 {
-					index++
-					break
-				}
 				if strings.HasPrefix(line, `\ No newline at end of file`) {
 					return nil, fmt.Errorf("patches that change a missing final newline are not supported")
+				}
+				if oldSeen == hunk.oldCount && newSeen == hunk.newCount {
+					break
 				}
 				if line == "" || !strings.Contains(" +-", line[:1]) {
 					return nil, fmt.Errorf("invalid hunk line %d", index+1)
 				}
+				if line[0] != '+' {
+					oldSeen++
+				}
+				if line[0] != '-' {
+					newSeen++
+				}
 				hunk.lines = append(hunk.lines, line)
 				index++
+			}
+			if oldSeen != hunk.oldCount || newSeen != hunk.newCount {
+				return nil, fmt.Errorf("hunk count mismatch: expected -%d +%d, got -%d +%d", hunk.oldCount, hunk.newCount, oldSeen, newSeen)
 			}
 			file.hunks = append(file.hunks, hunk)
 		}
@@ -137,12 +146,15 @@ func isRenamePatch(file filePatch) bool {
 }
 
 func patchHeaderPath(header string) string {
-	fields := strings.Fields(header)
-	if len(fields) == 0 {
-		return ""
+	path, _, _ := strings.Cut(header, "\t")
+	if strings.HasPrefix(path, `"`) {
+		decoded, err := strconv.Unquote(path)
+		if err != nil || strings.ContainsAny(decoded, "\r\n\t") {
+			return ""
+		}
+		path = decoded
 	}
-	path := fields[0]
-	if path != "/dev/null" && (strings.HasPrefix(path, "a/") || strings.HasPrefix(path, "b/")) {
+	if strings.HasPrefix(path, "a/") || strings.HasPrefix(path, "b/") {
 		path = path[2:]
 	}
 	return path
@@ -165,16 +177,15 @@ func applyHunks(contents []byte, hunks []patchHunk) ([]byte, error) {
 	result := make([]string, 0, len(source))
 	cursor := 0
 	for _, hunk := range hunks {
-		start := hunk.oldStart - 1
-		if hunk.oldStart == 0 {
-			start = 0
+		start := hunk.oldStart
+		if hunk.oldCount > 0 {
+			start--
 		}
 		if start < cursor || start > len(source) {
 			return nil, fmt.Errorf("hunk starts outside file at old line %d", hunk.oldStart)
 		}
 		result = append(result, source[cursor:start]...)
 		cursor = start
-		oldSeen, newSeen := 0, 0
 		for _, line := range hunk.lines {
 			text := line[1:]
 			switch line[0] {
@@ -184,24 +195,20 @@ func applyHunks(contents []byte, hunks []patchHunk) ([]byte, error) {
 				}
 				result = append(result, text)
 				cursor++
-				oldSeen++
-				newSeen++
 			case '-':
 				if cursor >= len(source) || source[cursor] != text {
 					return nil, fmt.Errorf("deletion mismatch at old line %d", cursor+1)
 				}
 				cursor++
-				oldSeen++
 			case '+':
 				result = append(result, text)
-				newSeen++
 			}
-		}
-		if oldSeen != hunk.oldCount || newSeen != hunk.newCount {
-			return nil, fmt.Errorf("hunk count mismatch: expected -%d +%d, got -%d +%d", hunk.oldCount, hunk.newCount, oldSeen, newSeen)
 		}
 	}
 	result = append(result, source[cursor:]...)
+	if len(result) > 0 && (len(contents) == 0 || contents[len(contents)-1] == '\n') {
+		result = append(result, "")
+	}
 	return []byte(strings.Join(result, "\n")), nil
 }
 
@@ -209,7 +216,7 @@ func splitPatchLines(contents []byte) []string {
 	if len(contents) == 0 {
 		return nil
 	}
-	return strings.Split(string(contents), "\n")
+	return strings.Split(strings.TrimSuffix(string(contents), "\n"), "\n")
 }
 
 func validatePreparedChanges(changes []fileChange) error {
@@ -433,7 +440,8 @@ func (w *Workspace) diff(changes []fileChange, reverse bool) (string, error) {
 			newPath = "/dev/null"
 		}
 		fmt.Fprintf(&out, "--- %s\n+++ %s\n", oldPath, newPath)
-		fmt.Fprintf(&out, "@@ -1,%d +1,%d @@\n", lineCount(a), lineCount(b))
+		oldCount, newCount := lineCount(a), lineCount(b)
+		fmt.Fprintf(&out, "@@ -%d,%d +%d,%d @@\n", min(1, oldCount), oldCount, min(1, newCount), newCount)
 		writeDiffLines(&out, '-', a)
 		writeDiffLines(&out, '+', b)
 	}

@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"meldra/internal/task"
@@ -173,6 +174,94 @@ func TestMCPInteractiveStillRequiresEditApproval(t *testing.T) {
 	data, err := os.ReadFile(filepath.Join(w.root, "hello.txt"))
 	if err != nil || string(data) != "old" {
 		t.Fatalf("unapproved interactive edit modified file: %q %v", data, err)
+	}
+}
+
+func TestMCPApprovalDeadline(t *testing.T) {
+	for _, name := range []string{"abandoned", "approved", "at_deadline", "disconnected"} {
+		t.Run(name, func(t *testing.T) {
+			paths := mustConfigPaths(t)
+			t.Setenv(MeldraHomeEnv, paths.Home)
+			w := contextWorkspace(t)
+			writeContextFixture(t, w, "target", "old")
+			synctest.Test(t, func(t *testing.T) {
+				c := newPermissionReviewMCP(t, w.root, true, PermissionInteractive)
+				args := map[string]any{"path": "target", "old_str": "old", "new_str": "new"}
+				challenge := c.call("edit_file", args)
+				if challenge["resultType"] != "input_required" || challenge["requestState"] == nil {
+					t.Fatalf("challenge: %v", challenge)
+				}
+				redeem := func() map[string]any {
+					return c.request("tools/call", map[string]any{"name": "edit_file", "arguments": args, "requestState": challenge["requestState"], "inputResponses": map[string]any{"approval": map[string]any{"action": "accept", "content": map[string]any{"approve": true}}}})
+				}
+				db := openTaskDB(t, paths)
+				records, err := db.ListTasks(t.Context(), w.root, 10)
+				if err != nil || len(records) != 1 || records[0].Status != task.WaitingApproval {
+					t.Fatalf("pending task: %v err=%v", records, err)
+				}
+				id := records[0].ID
+				time.Sleep(4 * time.Minute)
+				c.request("resources/read", map[string]any{"uri": "meldra://workspace/target"})
+				time.Sleep(time.Minute - time.Nanosecond)
+				synctest.Wait()
+				if record, err := db.GetTask(t.Context(), id); err != nil || record.Status != task.WaitingApproval {
+					t.Fatalf("before deadline: %v err=%v", record, err)
+				}
+				wantText, wantTask, wantRun, wantCall := "old", task.Failed, task.RunFailed, task.ToolCancelled
+				switch name {
+				case "approved":
+					if got := redeem(); got["isError"] == true {
+						t.Fatalf("valid approval rejected: %v", got)
+					}
+					wantText, wantTask, wantRun, wantCall = "new", task.Completed, task.RunSucceeded, task.ToolSucceeded
+				case "disconnected":
+					if err := c.connection.Close(); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if name != "disconnected" {
+					time.Sleep(time.Nanosecond)
+				}
+				if name == "at_deadline" {
+					if got := redeem(); got["isError"] != true {
+						t.Fatalf("accepted approval at deadline: %v", got)
+					}
+				}
+				synctest.Wait()
+				if record, err := db.GetTask(t.Context(), id); err != nil || record.Status != wantTask {
+					t.Fatalf("terminal task: %v err=%v", record, err)
+				}
+				time.Sleep(time.Second)
+				synctest.Wait()
+				if name != "disconnected" {
+					if got := redeem(); got["isError"] != true {
+						t.Fatalf("accepted stale approval: %v", got)
+					}
+				}
+				runs, err := db.Runs(t.Context(), id)
+				if err != nil || len(runs) != 1 || runs[0].Status != wantRun {
+					t.Fatalf("runs=%v err=%v", runs, err)
+				}
+				events, err := db.Events(t.Context(), id, 0, 0)
+				finished := 0
+				for _, event := range events {
+					if event.Kind == "run.finished" {
+						finished++
+					}
+				}
+				if err != nil || finished != 1 || events[len(events)-1].Kind != "run.finished" {
+					t.Fatalf("events=%v err=%v", events, err)
+				}
+				calls, err := db.ToolCalls(t.Context(), id)
+				if err != nil || len(calls) != 1 || calls[0].Status != wantCall || calls[0].StartedAt.IsZero() != (name != "approved") {
+					t.Fatalf("calls=%v err=%v", calls, err)
+				}
+				data, err := os.ReadFile(filepath.Join(w.root, "target"))
+				if err != nil || string(data) != wantText {
+					t.Fatalf("file=%q err=%v", data, err)
+				}
+			})
+		})
 	}
 }
 

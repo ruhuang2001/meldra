@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -148,9 +149,10 @@ func TestSelectedQueueCrashBeforeSnapshotRestoresIdentityAndReferences(t *testin
 	if err := a.execution.finish(t.Context(), nil); err != nil {
 		t.Fatal(err)
 	}
-	a.execution.requestControlID = selected.ID
-	a.execution.requestControlRefs = selected.References
-	if err := a.execution.begin(t.Context(), selected.Text); err != nil {
+	if err := a.execution.startRun(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.execution.recordRequest(t.Context(), selected.Text, selected.ID, selected.References); err != nil {
 		t.Fatal(err)
 	}
 	if err := a.execution.close(); err != nil {
@@ -190,6 +192,140 @@ func TestSelectedQueueCrashBeforeSnapshotRestoresIdentityAndReferences(t *testin
 	}
 	if len(recovered.control.recovered) != 0 {
 		t.Fatalf("already restored queue replayed: %+v", recovered.control.recovered)
+	}
+}
+
+func TestStopAtControlQueueCapacity(t *testing.T) {
+	for _, count := range []int{31, 32} {
+		t.Run(fmt.Sprint(count), func(t *testing.T) {
+			a, _ := recordedAgent(t, nil, nil)
+			a.backend = inferenceFunc(func(ctx context.Context, _ provider.Request, _ provider.Options, _ provider.Observer) (provider.Result, error) {
+				for i := range count {
+					if err := a.SubmitControl("queue", fmt.Sprintf("follow-up %d", i)); err != nil {
+						t.Fatal(err)
+					}
+				}
+				for range 2 {
+					if err := a.SubmitControl("stop", ""); err != nil || ctx.Err() == nil {
+						t.Fatalf("stop: error=%v inference=%v", err, ctx.Err())
+					}
+				}
+				return provider.Result{}, ctx.Err()
+			})
+			if err := a.RunTurn(t.Context(), "start"); !errors.Is(err, errTurnStopped) {
+				t.Fatalf("turn did not stop: %v", err)
+			}
+			stop, err := a.pendingControl()
+			if err != nil || stop == nil || stop.Kind != "stop" || len(a.control.pending) != count {
+				t.Fatalf("next=%v remaining=%d err=%v", stop, len(a.control.pending), err)
+			}
+		})
+	}
+}
+
+func resumeControlAgent(t *testing.T, prior *Agent, messages ...string) *Agent {
+	t.Helper()
+	a := NewAgent(nil, userMessages(messages...), nil)
+	a.output = io.Discard
+	a.execution = recoveryExecution(t, prior.execution.paths, prior.session.Workspace, prior.session.ID)
+	a.session = a.execution.session
+	a.store = newTaskSessionStore(a.execution.paths)
+	if err := a.loadPendingControls(); err != nil {
+		t.Fatal(err)
+	}
+	return a
+}
+
+func TestRecoveredControlsCountTowardsAdmission(t *testing.T) {
+	a, paths := recordedAgent(t, nil, nil)
+	a.backend = inferenceFunc(func(context.Context, provider.Request, provider.Options, provider.Observer) (provider.Result, error) {
+		for i := range 31 {
+			if err := a.SubmitControl("queue", fmt.Sprintf("follow-up %d", i)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return provider.Result{Response: finishResponse()}, nil
+	})
+	if err := a.RunTurn(t.Context(), "start"); err != nil {
+		t.Fatal(err)
+	}
+	last := resumeControlAgent(t, a)
+	last.hooks = mustLoadHooks(t, paths, `{"hooks":{"UserPromptSubmit":[{"hooks":[{"type":"command","command":"true"}]}]}}`)
+	last.backend = inferenceFunc(func(context.Context, provider.Request, provider.Options, provider.Observer) (provider.Result, error) {
+		check, err := last.prepareControl("queue", "last slot")
+		if err != nil || check == nil {
+			t.Fatalf("could not reserve last slot: %v", err)
+		}
+		if err := last.SubmitControl("mode", "plan"); err == nil || !strings.Contains(err.Error(), "control queue is full") {
+			t.Fatalf("mode ignored pending prompt check: %v", err)
+		}
+		if err := check(); err != nil {
+			t.Fatal(err)
+		}
+		return provider.Result{Response: finishResponse()}, nil
+	})
+	if err := last.RunTurn(t.Context(), "resume with a free slot"); err != nil {
+		t.Fatal(err)
+	}
+	for _, hooks := range []bool{false, true} {
+		resumed := resumeControlAgent(t, a, "ordinary resume")
+		if hooks {
+			resumed.hooks = last.hooks
+		}
+		requests := 0
+		resumed.backend = inferenceFunc(func(context.Context, provider.Request, provider.Options, provider.Observer) (provider.Result, error) {
+			requests++
+			if requests != 1 {
+				t.Fatal("ordinary resume ran queued work")
+			}
+			for _, kind := range []string{"queue", "steer", "mode"} {
+				if err := resumed.SubmitControl(kind, "plan"); err == nil || !strings.Contains(err.Error(), "control queue is full") {
+					t.Fatalf("hooks=%t accepted %s beyond 32 recovered controls: %v", hooks, kind, err)
+				}
+			}
+			return provider.Result{Response: finishResponse()}, nil
+		})
+		if err := resumed.Run(t.Context()); err != nil || requests != 1 {
+			t.Fatalf("ordinary resume: requests=%d error=%v", requests, err)
+		}
+	}
+	if got := len(resumeControlAgent(t, a).control.recovered); got != 32 {
+		t.Fatalf("after restart recovered %d requests, want 32", got)
+	}
+}
+
+func TestContinueQueueDrainsLegacyOverflowInExplicitBatches(t *testing.T) {
+	a, _ := recordedAgent(t, nil, nil)
+	var queued []string
+	a.backend = inferenceFunc(func(context.Context, provider.Request, provider.Options, provider.Observer) (provider.Result, error) {
+		for i := range 34 {
+			text := fmt.Sprintf("follow-up %d", i)
+			queued = append(queued, text)
+			if err := a.control.record("control.received", ControlRequest{ID: fmt.Sprint(i), Kind: "queue", Text: text}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return provider.Result{Response: finishResponse()}, nil
+	})
+	if err := a.RunTurn(t.Context(), "start"); err != nil {
+		t.Fatal(err)
+	}
+	resumed := resumeControlAgent(t, a, "ordinary", "/continue-queue", "between batches", "/continue-queue")
+	var got []string
+	resumed.backend = inferenceFunc(func(context.Context, provider.Request, provider.Options, provider.Observer) (provider.Result, error) {
+		messages := resumed.session.Messages
+		got = append(got, messages[len(messages)-1].Content)
+		return provider.Result{Response: finishResponse()}, nil
+	})
+	if err := resumed.Run(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	want := slices.Concat([]string{"ordinary"}, queued[:32], []string{"between batches"}, queued[32:])
+	if !slices.Equal(got, want) {
+		t.Fatalf("executed %q, want %q", got, want)
+	}
+	if resumeControlAgent(t, a).continueRecovered() {
+		t.Fatal("applied controls replayed on next restart")
 	}
 }
 

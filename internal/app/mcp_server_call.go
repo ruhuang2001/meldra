@@ -18,6 +18,7 @@ type mcpServerCall struct {
 	review      ApprovalRequest
 	fingerprint string
 	expires     time.Time
+	timer       *time.Timer
 	declined    bool
 }
 
