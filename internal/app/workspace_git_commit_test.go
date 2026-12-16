@@ -45,6 +45,7 @@ func commitFixture(t *testing.T) (string, func(...string) string) {
 }
 
 func TestGitCommitApprovesOnlySelectedFiles(t *testing.T) {
+	t.Parallel()
 	root, git := commitFixture(t)
 	if err := os.Remove(filepath.Join(root, "deleted.txt")); err != nil {
 		t.Fatal(err)
@@ -91,6 +92,7 @@ func TestGitCommitApprovesOnlySelectedFiles(t *testing.T) {
 func TestGitCommitRejectsUnapprovedOrChangedState(t *testing.T) {
 	for _, scenario := range []string{"decline", "changed", "staged", "plan", "directory", "outside", "duplicate"} {
 		t.Run(scenario, func(t *testing.T) {
+			t.Parallel()
 			root, git := commitFixture(t)
 			head := git("rev-parse", "HEAD")
 			w, _ := testWorkspace(t, root, "", false)
@@ -190,52 +192,42 @@ func TestPlanGitReadsRejectFilters(t *testing.T) {
 }
 
 func TestGitCommitRejectsPendingOperations(t *testing.T) {
-	for _, operation := range []string{"MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply", "sequencer"} {
-		for _, afterApproval := range []bool{false, true} {
-			name := operation
-			if afterApproval {
-				name += "-after-review"
-			}
-			t.Run(name, func(t *testing.T) {
-				root, git := commitFixture(t)
-				head := git("rev-parse", "HEAD")
-				start := func() {
-					if operation == "MERGE_HEAD" {
-						side := strings.TrimSpace(git("-c", "core.hooksPath=/dev/null", "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "side history"))
-						git("-c", "core.hooksPath=/dev/null", "merge", "--no-commit", "--no-ff", "-s", "ours", side)
-					} else if strings.HasSuffix(operation, "_HEAD") {
-						if err := os.WriteFile(filepath.Join(root, ".git", operation), []byte(head), 0o600); err != nil {
-							t.Fatal(err)
-						}
-					} else if err := os.Mkdir(filepath.Join(root, ".git", operation), 0o700); err != nil {
-						t.Fatal(err)
-					}
-				}
-				if !afterApproval {
-					start()
-				}
-				w, _ := testWorkspace(t, root, "", false)
-				w.SetApprovalFunc(func(context.Context, ApprovalRequest) bool {
-					if !afterApproval {
-						t.Error("pending operation reached approval")
-					} else {
-						start()
-					}
-					return true
-				})
-				registry, err := tool.New(w.ToolDefinitions())
-				if err != nil {
+	for _, operation := range []string{"MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply", "sequencer", "merge-after-review"} {
+		t.Run(operation, func(t *testing.T) {
+			t.Parallel()
+			root, git := commitFixture(t)
+			head := git("rev-parse", "HEAD")
+			w, _ := testWorkspace(t, root, "", false)
+			marker := operation
+			if operation == "merge-after-review" {
+				marker = "MERGE_HEAD"
+			} else if strings.HasSuffix(operation, "_HEAD") {
+				if err := os.WriteFile(filepath.Join(root, ".git", operation), []byte(head), 0o600); err != nil {
 					t.Fatal(err)
 				}
-				result, err := registry.Invoke(t.Context(), "git_commit", json.RawMessage(`{"paths":["selected.txt"],"message":"checkpoint"}`))
-				if err == nil || result.Status != tool.Failed {
-					t.Errorf("pending operation accepted: result=%+v err=%v", result, err)
+			} else if err := os.Mkdir(filepath.Join(root, ".git", operation), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			w.SetApprovalFunc(func(context.Context, ApprovalRequest) bool {
+				if operation != "merge-after-review" {
+					t.Fatal("pending operation reached approval")
 				}
-				if git("rev-parse", "HEAD") != head || git("diff", "--cached") != "" {
-					t.Fatal("rejected checkpoint changed HEAD or index")
-				}
+				side := strings.TrimSpace(git("-c", "core.hooksPath=/dev/null", "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "side history"))
+				git("-c", "core.hooksPath=/dev/null", "merge", "--no-commit", "--no-ff", "-s", "ours", side)
+				return true
 			})
-		}
+			registry, err := tool.New(w.ToolDefinitions())
+			if err != nil {
+				t.Fatal(err)
+			}
+			result, err := registry.Invoke(t.Context(), "git_commit", json.RawMessage(`{"paths":["selected.txt"],"message":"checkpoint"}`))
+			if err == nil || !strings.Contains(err.Error(), marker) || result.Status != tool.Failed {
+				t.Errorf("expected rejection for %s: result=%+v err=%v", marker, result, err)
+			}
+			if git("rev-parse", "HEAD") != head || git("diff", "--cached") != "" {
+				t.Fatal("rejected checkpoint changed HEAD or index")
+			}
+		})
 	}
 }
 

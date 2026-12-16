@@ -278,21 +278,6 @@ func (w *Workspace) gitReview(raw json.RawMessage) (string, error) {
 	if e := decodeToolInput(raw, &in); e != nil {
 		return "", e
 	}
-	gitExecutable, err := w.trustedExecutable("git")
-	if err != nil {
-		return "", err
-	}
-	topLevel, err := gitTopLevel(w.ctx, w.root, gitExecutable)
-	if err != nil {
-		return "", err
-	}
-	if topLevel != w.root {
-		return "", fmt.Errorf("workspace must be the Git repository root (%s)", topLevel)
-	}
-	run := func(args ...string) (string, error) {
-		r, e := w.execute("git", args, 60)
-		return r, e
-	}
 	var summary strings.Builder
 	for _, section := range []struct {
 		title string
@@ -303,7 +288,7 @@ func (w *Workspace) gitReview(raw json.RawMessage) (string, error) {
 		{"Staged changes", []string{"diff", "--cached", "--stat", "--"}},
 		{"Unstaged changes", []string{"diff", "--stat", "--"}},
 	} {
-		text, e := run(section.args...)
+		text, e := w.execute("git", section.args, 60)
 		if e != nil {
 			return "", e
 		}
@@ -314,11 +299,11 @@ func (w *Workspace) gitReview(raw json.RawMessage) (string, error) {
 		summary.WriteString(strings.TrimRight(text, "\n"))
 		summary.WriteString("\n\n")
 	}
-	staged, err := run("diff", "--cached", "--")
+	staged, err := w.execute("git", []string{"diff", "--cached", "--"}, 60)
 	if err != nil {
 		return "", err
 	}
-	unstaged, err := run("diff", "--")
+	unstaged, err := w.execute("git", []string{"diff", "--"}, 60)
 	if err != nil {
 		return "", err
 	}

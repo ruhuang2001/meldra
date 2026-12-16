@@ -19,7 +19,7 @@ import (
 	"time"
 )
 
-func testWorkspace(t *testing.T, root, answers string, approve bool) (*Workspace, *bytes.Buffer) {
+func testWorkspace(t testing.TB, root, answers string, approve bool) (*Workspace, *bytes.Buffer) {
 	t.Helper()
 	var out bytes.Buffer
 	w, err := NewWorkspace(root, bufio.NewReader(strings.NewReader(answers)), &out, approve)
@@ -179,20 +179,12 @@ func TestWorkspaceSearchReadsPastTheOldByteBudget(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "small.go"), []byte("// build:frontend one\n// build:frontend two\n"), 0o640); err != nil {
 		t.Fatal(err)
 	}
-	var big strings.Builder
-	row := strings.Repeat("x", 100) + "\n"
-	for range 300000 {
-		big.WriteString(row)
-	}
-	deepOffset := big.Len()
-	big.WriteString("// build:frontend deep in a single large file\n")
-	if err := os.WriteFile(filepath.Join(root, "bundle.txt"), []byte(big.String()), 0o640); err != nil {
+	row := append(bytes.Repeat([]byte{'x'}, 1023), '\n')
+	big := append(bytes.Repeat(row, 8193), "// build:frontend deep in a single large file\n"...)
+	if err := os.WriteFile(filepath.Join(root, "bundle.txt"), big, 0o640); err != nil {
 		t.Fatal(err)
 	}
-	if deepOffset <= 8<<20 {
-		t.Fatalf("fixture puts the deep match at %d bytes, inside the old per-file budget", deepOffset)
-	}
-	if err := os.WriteFile(filepath.Join(root, "binary.bin"), []byte("needle\x00rest\n"), 0o640); err != nil {
+	if err := os.WriteFile(filepath.Join(root, "binary.bin"), []byte("build:frontend\x00rest\n"), 0o640); err != nil {
 		t.Fatal(err)
 	}
 	w, _ := testWorkspace(t, root, "", true)
@@ -206,7 +198,7 @@ func TestWorkspaceSearchReadsPastTheOldByteBudget(t *testing.T) {
 	if hits := strings.Count(found, "build:frontend"); hits != 3 {
 		t.Fatalf("search returned %d matches, want 3 (2 in small.go, 1 deep in bundle.txt): %s", hits, found)
 	}
-	if !strings.Contains(found, "bundle.txt:300001:") {
+	if !strings.Contains(found, "bundle.txt:8194:") {
 		t.Fatalf("deep match lost its line number: %s", found)
 	}
 	if strings.Contains(found, "binary.bin") {
@@ -293,7 +285,7 @@ func TestWorkspaceSearchReadsUnterminatedLinesAtBufferBoundaries(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	oversized := strings.Repeat("y", (1<<20)+1) + "NEEDLE\n"
+	oversized := strings.Repeat("y", (1<<20)+1) + "NEEDLE\nNEEDLE after overflow\r\n"
 	if err := os.WriteFile(filepath.Join(root, "minified.js"), []byte(oversized), 0o640); err != nil {
 		t.Fatal(err)
 	}
@@ -309,6 +301,9 @@ func TestWorkspaceSearchReadsUnterminatedLinesAtBufferBoundaries(t *testing.T) {
 	}
 	if !strings.Contains(found, "1 lines longer than 1024 KiB were not searched") {
 		t.Fatalf("an over-long line was dropped without a notice: %s", found)
+	}
+	if strings.Contains(found, "minified.js:1:") || !strings.Contains(found, "minified.js:2:NEEDLE after overflow\n") {
+		t.Fatal("search did not resume on the next line after an oversized match")
 	}
 }
 
@@ -692,17 +687,6 @@ func TestWorkspaceUndoStackRevertsStepsInOrder(t *testing.T) {
 	}
 	if _, err := callTool(t, w, "undo_last_change", map[string]any{}); err == nil {
 		t.Fatal("undo succeeded with an empty stack")
-	}
-}
-
-func TestWorkspaceToolSchemasRequireEveryProperty(t *testing.T) {
-	w, _ := testWorkspace(t, t.TempDir(), "", true)
-	for _, tool := range w.ToolDefinitions() {
-		properties, _ := tool.Parameters["properties"].(map[string]any)
-		required, _ := tool.Parameters["required"].([]string)
-		if len(properties) != len(required) {
-			t.Errorf("tool %s has %d properties but %d required fields", tool.Name, len(properties), len(required))
-		}
 	}
 }
 

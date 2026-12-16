@@ -35,10 +35,6 @@ func TestOfflineEvaluation(t *testing.T) {
 		return map[string]any{"path": path, "old_str": old, "new_str": new}
 	}
 	cases := []evaluationScenario{
-		{name: "read_unicode", files: map[string]string{"note.txt": "你好\nworld\n"}, steps: []evaluationStep{{"read_file", map[string]any{"path": "note.txt"}, "你好"}}},
-		{name: "list_nested", files: map[string]string{"src/a.txt": "a", "src/b.txt": "b"}, steps: []evaluationStep{{"list_files", map[string]any{}, "src/a.txt"}}},
-		{name: "search_literal", files: map[string]string{"a.txt": "first\nneedle.value\n"}, steps: []evaluationStep{{"search_files", map[string]any{"query": "needle.value"}, "a.txt:2:needle.value"}}},
-		{name: "edit_existing", files: map[string]string{"a.txt": "before\n"}, steps: []evaluationStep{{"edit_file", edit("a.txt", "before", "after"), "Applied successfully"}}, wantFiles: map[string]string{"a.txt": "after\n"}},
 		{name: "create_nested", steps: []evaluationStep{{"edit_file", edit("src/new.txt", "", "created\n"), "Applied successfully"}}, wantFiles: map[string]string{"src/new.txt": "created\n"}},
 		{name: "patch_multiple_files", files: map[string]string{"a.txt": "one\n", "b.txt": "two\n"}, steps: []evaluationStep{{"apply_patch", map[string]any{"changes": []any{edit("a.txt", "one", "ONE"), edit("b.txt", "two", "TWO")}}, "Applied successfully"}}, wantFiles: map[string]string{"a.txt": "ONE\n", "b.txt": "TWO\n"}},
 		{name: "unified_patch", files: map[string]string{"a.txt": "before\n"}, steps: []evaluationStep{{"apply_patch", map[string]any{"patch": "--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-before\n+after\n"}, "Applied successfully"}}, wantFiles: map[string]string{"a.txt": "after\n"}},

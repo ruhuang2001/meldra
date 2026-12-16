@@ -45,9 +45,8 @@ def run_local_check(snapshot, environment, evidence):
         print('MELDRA_LOCAL_CI_TIMEOUT must be a positive number of seconds', file=sys.stderr)
         return 1
 
-    process = subprocess.Popen(['make', 'check', 'CHECK_DIR=' + str(evidence),
-                                'COVERAGE_FILE=' + str(evidence / 'coverage.out')], cwd=snapshot, env=environment,
-                               start_new_session=(os.name != 'nt'))
+    process = subprocess.Popen(['make', 'check', 'CHECK_DIR=' + str(evidence)],
+                               cwd=snapshot, env=environment, start_new_session=(os.name != 'nt'))
     def stop_processes():
         if os.name == 'nt':
             process.kill()

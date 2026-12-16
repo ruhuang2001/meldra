@@ -73,17 +73,17 @@ jobs:
       - name: Race tests
         run: |
           mkdir -p .artifacts/ci
-          io_tests='^Test(Command|Managed|Output|Synchronized|Verification)'
+          io_tests='^Test(Command|Hooks|Managed|Output|Synchronized|Verification)'
           case '${{ matrix.shard }}' in
             app-io) go test -race -run "$io_tests" ./internal/app 2>&1 | tee .artifacts/ci/race.log ;;
             app-other) go test -race -skip "$io_tests" ./internal/app 2>&1 | tee .artifacts/ci/race.log ;;
             other)
               packages=$(go list ./... | grep -vx 'meldra/internal/app')
-              go test -race $packages 2>&1 | tee .artifacts/ci/race.log
+              go test -race -count=1 $packages 2>&1 | tee .artifacts/ci/race.log
               ;;
           esac
       - name: Verification script regressions
-        if: matrix.shard == 'other'
+        if: matrix.shard == 'app-io'
         run: python3 -B scripts/check-scripts-test.py 2>&1 | tee .artifacts/ci/scripts.log
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
         if: matrix.shard == 'other'
@@ -95,14 +95,19 @@ jobs:
         env:
           COMMENT_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: make comment-lint-e2e CHECK_DIR=.artifacts/ci
-      - name: Fresh storage tests
-        if: matrix.shard == 'other'
-        run: go test -count=1 ./internal/store 2>&1 | tee .artifacts/ci/store.log
       - name: Build without CGO
         if: matrix.shard == 'other'
         env:
           CGO_ENABLED: '0'
         run: make build
+      - name: Exercise the built CLI offline
+        if: matrix.shard == 'other'
+        env:
+          MELDRA_DISABLE_UPDATE_CHECK: '1'
+        run: |
+          python3 -B scripts/capability-e2e.py --binary dist/meldra --output .artifacts/cli-smoke \
+            --only search-and-edit --only plan-denials --only workspace-edit-policy \
+            --only reference-resume --only nested-retry
       - name: Scan reachable dependencies
         if: matrix.shard == 'other'
         run: go run golang.org/x/vuln/cmd/govulncheck@v1.8.0 ./... 2>&1 | tee .artifacts/ci/vulnerabilities.log
@@ -111,6 +116,8 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: ci-${{ matrix.shard }}
-          path: .artifacts/ci
+          path: |
+            .artifacts/ci
+            .artifacts/cli-smoke/report.json
           include-hidden-files: true
           retention-days: 7

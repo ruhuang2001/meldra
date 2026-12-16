@@ -180,10 +180,10 @@ python3 scripts/swe-bench-lite.py --binary dist/meldra --pull --evaluate \
 Go benchmarks track system performance, not agent capability:
 
 ```bash
-go test -bench=. -benchmem ./internal/app ./internal/store
-go test -bench=BenchmarkSearchFiles -benchmem ./internal/app > old.txt
+go test -run '^$' -bench=. -benchmem ./internal/app ./internal/store
+go test -run '^$' -bench=BenchmarkSearchFiles -benchmem -count=6 ./internal/app > old.txt
 # make the change
-go test -bench=BenchmarkSearchFiles -benchmem ./internal/app > new.txt
+go test -run '^$' -bench=BenchmarkSearchFiles -benchmem -count=6 ./internal/app > new.txt
 go install golang.org/x/perf/cmd/benchstat@latest
 benchstat old.txt new.txt
 ```

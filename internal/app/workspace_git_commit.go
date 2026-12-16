@@ -1,6 +1,7 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -71,7 +72,7 @@ func (w *Workspace) prepareGitCommit(raw json.RawMessage) (_ *preparedGitCommit,
 		}
 	}
 	slices.Sort(paths)
-	if len(slices.Compact(slices.Clone(paths))) != len(paths) {
+	if len(slices.Compact(paths)) != len(paths) {
 		return nil, fmt.Errorf("duplicate commit paths")
 	}
 	if w.projectContext != nil {
@@ -228,6 +229,14 @@ func (w *Workspace) gitCommitState(spec commandSpec, paths []string) (string, st
 	if err != nil {
 		return "", "", err
 	}
+	names, err := w.commitGitRead(spec, append([]string{"ls-tree", "--name-only", "-z", "HEAD", "--"}, paths...)...)
+	if err != nil {
+		return "", "", err
+	}
+	tracked := make(map[string]bool, len(paths))
+	for name := range strings.SplitSeq(names, "\x00") {
+		tracked[name] = true
+	}
 	var files, additions, entries strings.Builder
 	for _, path := range paths {
 		abs, err := w.resolve(path, true)
@@ -240,7 +249,7 @@ func (w *Workspace) gitCommitState(spec commandSpec, paths []string) (string, st
 		}
 		fmt.Fprintf(&files, "%q %t %o %s\n", path, exists, mode, digest(data))
 		if exists {
-			blob, err := w.commitGitReadInput(spec, strings.NewReader(string(data)), "hash-object", "--stdin", "--no-filters")
+			blob, err := w.commitGitReadInput(spec, bytes.NewReader(data), "hash-object", "--stdin", "--no-filters")
 			if err != nil {
 				return "", "", err
 			}
@@ -250,15 +259,11 @@ func (w *Workspace) gitCommitState(spec commandSpec, paths []string) (string, st
 			}
 			fmt.Fprintf(&entries, "%s %s 0\t%s\x00", gitMode, strings.TrimSpace(blob), path)
 		}
-		tracked, err := w.commitGitRead(spec, "ls-tree", "HEAD", "--", path)
-		if err != nil {
-			return "", "", err
-		}
-		if tracked == "" {
+		if !tracked[path] {
 			if !exists {
 				return "", "", fmt.Errorf("%q does not exist and is not tracked", path)
 			}
-			if !utf8.Valid(data) || strings.ContainsRune(string(data), 0) {
+			if !utf8.Valid(data) || bytes.IndexByte(data, 0) >= 0 {
 				return "", "", fmt.Errorf("new binary files require manual review and commit")
 			}
 			fmt.Fprintf(&additions, "\nNew file %q (mode %o):\n%s\n", path, mode, data)

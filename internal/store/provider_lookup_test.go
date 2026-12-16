@@ -14,6 +14,10 @@ func TestProviderCallLookupIsScopedBoundedAndIndexed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	scoped, err := f.s.PlanTool(t.Context(), f.l, task.ToolCall{TaskID: f.task.ID, RunID: f.run.ID, ProviderCallID: first.ProviderCallID, ReplayScope: "next-turn", Name: "list_files", Effect: task.Read})
+	if err != nil {
+		t.Fatal(err)
+	}
 	other, err := f.s.EnsureTask(t.Context(), task.Task{ID: "other-task", Goal: "other task", Workspace: t.TempDir()})
 	if err != nil {
 		t.Fatal(err)
@@ -31,21 +35,21 @@ func TestProviderCallLookupIsScopedBoundedAndIndexed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []task.ToolCall{first, second} {
-		got, err := f.s.GetToolCallByProviderID(t.Context(), want.TaskID, want.ProviderCallID)
+	for _, want := range []task.ToolCall{first, scoped, second} {
+		got, err := f.s.GetScopedToolCall(t.Context(), want.TaskID, want.ProviderCallID, want.ReplayScope)
 		if err != nil || got.ID != want.ID {
 			t.Fatalf("lookup crossed task scope: %+v %v", got, err)
 		}
 	}
 	for _, ids := range [][2]string{{f.task.ID, "absent"}, {"missing", "same-provider-id"}, {f.task.ID, ""}, {"../invalid", "same-provider-id"}} {
-		if _, err := f.s.GetToolCallByProviderID(t.Context(), ids[0], ids[1]); !errors.Is(err, task.ErrNotFound) {
+		if _, err := f.s.GetScopedToolCall(t.Context(), ids[0], ids[1], ""); !errors.Is(err, task.ErrNotFound) {
 			t.Fatalf("missing identity %+v: %v", ids, err)
 		}
 	}
-	if _, err := f.s.GetToolCallByProviderID(t.Context(), f.task.ID, strings.Repeat("x", 1025)); !errors.Is(err, task.ErrLimit) {
+	if _, err := f.s.GetScopedToolCall(t.Context(), f.task.ID, strings.Repeat("x", 1025), ""); !errors.Is(err, task.ErrLimit) {
 		t.Fatal(err)
 	}
-	rows, err := f.s.db.QueryContext(t.Context(), "EXPLAIN QUERY PLAN "+providerLookupSQL, f.task.ID, "same-provider-id")
+	rows, err := f.s.db.QueryContext(t.Context(), "EXPLAIN QUERY PLAN "+providerLookupSQL, f.task.ID, first.ProviderCallID, scoped.ReplayScope)
 	if err != nil {
 		t.Fatal(err)
 	}

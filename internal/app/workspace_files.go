@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -102,16 +103,14 @@ func (w *Workspace) readFile(raw json.RawMessage) (string, error) {
 		return "", err
 	}
 	defer file.Close()
-	var probe [8192]byte
-	probeN, probeErr := file.Read(probe[:])
+	const probeSize = 8192
+	reader := bufio.NewReaderSize(file, probeSize)
+	probe, probeErr := reader.Peek(probeSize)
 	if probeErr != nil && !errors.Is(probeErr, io.EOF) {
 		return "", fmt.Errorf("read file: %w", probeErr)
 	}
-	if binarySample(probe[:probeN]) {
+	if binarySample(probe) {
 		return fmt.Sprintf("[binary file; %d bytes; use a binary-aware tool to inspect it]", pathInfo.Size()), nil
-	}
-	if _, err := file.Seek(0, io.SeekStart); err != nil {
-		return "", fmt.Errorf("rewind file: %w", err)
 	}
 	off := in.Offset
 	if off == 0 {
@@ -127,12 +126,10 @@ func (w *Workspace) readFile(raw json.RawMessage) (string, error) {
 	if limit < 1 {
 		return "", fmt.Errorf("limit must be positive")
 	}
-	if limit > maxReadLines {
-		limit = maxReadLines
-	}
+	limit = min(limit, maxReadLines)
 	var out strings.Builder
-	scanner := bufio.NewScanner(file)
-	scanner.Buffer(make([]byte, 64<<10), maxLineBytes)
+	scanner := bufio.NewScanner(reader)
+	scanner.Buffer(make([]byte, probeSize), maxLineBytes)
 	lineNumber, shown, scannedBytes := 0, 0, 0
 	more := false
 	for scanner.Scan() {
@@ -144,21 +141,23 @@ func (w *Workspace) readFile(raw json.RawMessage) (string, error) {
 		}
 		lineNumber++
 		scannedBytes += len(scanner.Bytes()) + 1
-		if scannedBytes > maxSearchBytes {
-			more = true
-			break
-		}
-		if lineNumber > off+limit-1 {
+		if scannedBytes > maxSearchBytes || shown == limit {
 			more = true
 			break
 		}
 		if lineNumber >= off {
-			line := fmt.Sprintf("%6d\t%s\n", lineNumber, scanner.Text())
-			if out.Len()+len(line) > maxToolOutput {
+			var digits [20]byte
+			number := strconv.AppendInt(digits[:0], int64(lineNumber), 10)
+			padding := max(0, 6-len(number))
+			if out.Len()+padding+len(number)+len(scanner.Bytes())+2 > maxToolOutput {
 				more = true
 				break
 			}
-			out.WriteString(line)
+			out.WriteString("      "[:padding])
+			out.Write(number)
+			out.WriteByte('\t')
+			out.Write(scanner.Bytes())
+			out.WriteByte('\n')
 			shown++
 		}
 	}
@@ -235,7 +234,7 @@ func (w *Workspace) walkSkippingBounded(start string, maxEntries int, fn fs.Walk
 					return errWalkBounded
 				}
 				path := filepath.Join(directory, entry.Name())
-				if entry.IsDir() && (strings.EqualFold(entry.Name(), ".git") || (dependencyDirectory(entry.Name()) && !withinFold(path, start))) {
+				if entry.IsDir() && (strings.EqualFold(entry.Name(), ".git") || dependencyDirectory(entry.Name())) {
 					if onSkip != nil && !strings.EqualFold(entry.Name(), ".git") {
 						onSkip(path)
 					}
@@ -329,10 +328,16 @@ func (w *Workspace) listFiles(raw json.RawMessage) (string, error) {
 		notes = append(notes, "[skipped dependency directories: "+strings.Join(skipped, ", ")+"]")
 	}
 	if truncated {
-		notes = append(notes, fmt.Sprintf("[truncated after %d entries; list a subdirectory for the rest]", min(kept, len(items))))
+		notes = append(notes, fmt.Sprintf("[truncated after %d entries; list a subdirectory for the rest]", kept))
 	}
+	items = items[:kept]
 	for _, note := range notes {
-		encoded = appendListNote(encoded, note, maxListBytes)
+		withNote := append(items, note)
+		updated, _ := json.Marshal(withNote)
+		if len(updated) <= maxListBytes {
+			items = withNote
+			encoded = updated
+		}
 	}
 	return capText(string(encoded)), nil
 }
@@ -354,21 +359,6 @@ func encodeListItems(items []string, limit int) (json.RawMessage, int) {
 	}
 	encoded, _ = json.Marshal(items[:low])
 	return encoded, low
-}
-
-func appendListNote(encoded json.RawMessage, note string, limit int) json.RawMessage {
-	if len(encoded) <= 2 {
-		return encoded
-	}
-	var items []string
-	if err := json.Unmarshal(encoded, &items); err != nil {
-		return encoded
-	}
-	updated, err := json.Marshal(append(items, note))
-	if err != nil || len(updated) > limit {
-		return encoded
-	}
-	return updated
 }
 
 func dependencyDirectory(name string) bool {
@@ -409,24 +399,18 @@ func (w *Workspace) searchFiles(raw json.RawMessage) (string, error) {
 	started := time.Now()
 	scanCtx, cancel := context.WithTimeout(w.ctx, maxSearchTime)
 	defer cancel()
-	max := in.MaxResults
-	if max == 0 {
-		max = 100
+	if in.MaxResults == 0 {
+		in.MaxResults = 100
 	}
-	if max < 1 {
+	if in.MaxResults < 1 {
 		return "", fmt.Errorf("max_results must be positive")
 	}
-	if max > maxSearchHits {
-		max = maxSearchHits
+	search := fileSearch{
+		reader: bufio.NewReaderSize(nil, 64<<10), query: []byte(in.Query),
+		pattern: pattern, limit: min(in.MaxResults, maxSearchHits),
 	}
-	var out strings.Builder
-	hits := 0
 	filesScanned := 0
-	query := []byte(in.Query)
-	scanBuffer := make([]byte, 64<<10)
-	var line []byte
-	var limits []string
-	longLines := 0
+	lastDir := ""
 	contextSkipped := map[string]struct{}{}
 	errStop := errors.New("bounded")
 	stopReason := ""
@@ -462,15 +446,19 @@ func (w *Workspace) searchFiles(raw json.RawMessage) (string, error) {
 		if !info.Mode().IsRegular() {
 			return nil
 		}
-		if err := w.contextObservePath(path); err != nil {
-			contextSkipped[filepath.Dir(path)] = struct{}{}
+		if dir := filepath.Dir(path); dir != lastDir {
+			if err := w.contextObservePath(path); err != nil {
+				contextSkipped[dir] = struct{}{}
+			} else {
+				lastDir = dir
+			}
 		}
 		filesScanned++
 		file, _, e := openCheckedRegularFile(path, info)
 		if e != nil {
 			return e
 		}
-		reason, e := w.searchFile(scanCtx, file, rel, query, pattern, max, scanBuffer, line, &hits, &longLines, &out)
+		reason, e := w.searchFile(scanCtx, file, rel, &search)
 		closeErr := file.Close()
 		if e != nil {
 			return e
@@ -485,81 +473,78 @@ func (w *Workspace) searchFiles(raw json.RawMessage) (string, error) {
 		return nil
 	}, nil)
 	if errors.Is(err, errWalkBounded) {
-		limits = append(limits, fmt.Sprintf("workspace walk limit (%d entries)", maxSearchEntries))
+		stopReason = fmt.Sprintf("workspace walk limit (%d entries)", maxSearchEntries)
 	} else if err != nil && !errors.Is(err, errStop) {
 		return "", err
 	}
-	if stopReason != "" {
-		limits = append(limits, stopReason)
-	}
-	if len(limits) > 0 || longLines > 0 {
-		fmt.Fprintf(&out, "[truncated search: %d results from %d files after %s", hits, filesScanned, time.Since(started).Round(time.Millisecond))
-		if len(limits) > 0 {
-			fmt.Fprintf(&out, "; stopped at the %s", strings.Join(limits, " and "))
+	out := &search.out
+	if stopReason != "" || search.longLines > 0 {
+		fmt.Fprintf(out, "[truncated search: %d results from %d files after %s", search.hits, filesScanned, time.Since(started).Round(time.Millisecond))
+		if stopReason != "" {
+			fmt.Fprintf(out, "; stopped at the %s", stopReason)
 		}
-		if longLines > 0 {
-			fmt.Fprintf(&out, "; %d lines longer than %d KiB were not searched", longLines, maxLineBytes>>10)
+		if search.longLines > 0 {
+			fmt.Fprintf(out, "; %d lines longer than %d KiB were not searched", search.longLines, maxLineBytes>>10)
 		}
 		out.WriteString("]\n")
 	}
 	if len(contextSkipped) > 0 {
-		fmt.Fprintf(&out, "[project context warning: %d directories were not recorded as project context; scoped AGENTS.md instructions may be missing]\n", len(contextSkipped))
+		fmt.Fprintf(out, "[project context warning: %d directories were not recorded as project context; scoped AGENTS.md instructions may be missing]\n", len(contextSkipped))
 	}
 	return capText(out.String()), nil
 }
 
-func (w *Workspace) searchFile(ctx context.Context, file io.Reader, rel string, query []byte, pattern *regexp.Regexp, limit int, scratch, line []byte, hits, longLines *int, out *strings.Builder) (reason string, err error) {
-	reader := bufio.NewReaderSize(file, len(scratch))
-	lineStart := 1
-	overflow, longLine := false, false
+type fileSearch struct {
+	reader                 *bufio.Reader
+	query, spill           []byte
+	pattern                *regexp.Regexp
+	limit, hits, longLines int
+	out                    strings.Builder
+}
+
+func (w *Workspace) searchFile(ctx context.Context, file io.Reader, rel string, s *fileSearch) (string, error) {
+	s.reader.Reset(file)
+	s.spill = s.spill[:0]
+	lineNumber := 1
+	overflow := false
 	for {
-		if err := w.contextErr(); err != nil {
-			return "", err
-		}
 		if ctx.Err() != nil {
+			if err := w.contextErr(); err != nil {
+				return "", err
+			}
 			return fmt.Sprintf("time limit (%s)", maxSearchTime), nil
 		}
-		chunk, readErr := reader.ReadSlice('\n')
-		if len(chunk) > 0 && bytes.IndexByte(chunk, 0) >= 0 {
+		line, readErr := s.reader.ReadSlice('\n')
+		if bytes.IndexByte(line, 0) >= 0 {
 			return "", nil
 		}
-		if !overflow && len(line)+len(chunk) > maxLineBytes {
-			overflow, longLine = true, true
-			line = line[:0]
-		}
-		if !overflow {
-			line = append(line, chunk...)
-		}
+		overflow = overflow || len(s.spill)+len(line) > maxLineBytes
 		if readErr == bufio.ErrBufferFull {
+			if !overflow {
+				s.spill = append(s.spill, line...)
+			}
 			continue
 		}
 		if readErr != nil && !errors.Is(readErr, io.EOF) {
 			return "", readErr
 		}
-		if n := len(line); n > 0 && line[n-1] == '\n' {
-			line = line[:n-1]
-		}
-		if n := len(line); n > 0 && line[n-1] == '\r' {
-			line = line[:n-1]
-		}
-		if longLine {
-			*longLines++
-		}
-		if !overflow && (len(chunk) > 0 || len(line) > 0) && matchLine(line, query, pattern) {
-			if *hits >= limit {
-				return fmt.Sprintf("result limit (max_results=%d)", limit), nil
+		if overflow {
+			s.longLines++
+		} else if len(line)+len(s.spill) > 0 {
+			if len(s.spill) > 0 {
+				s.spill = append(s.spill, line...)
+				line = s.spill
 			}
-			hit := formatSearchHit(rel, lineStart, line)
-			const hitBudget = maxToolOutput - (1 << 10)
-			if out.Len()+len(hit) > hitBudget {
-				return fmt.Sprintf("output limit (%d KiB)", maxToolOutput>>10), nil
+			line = bytes.TrimSuffix(bytes.TrimSuffix(line, []byte("\n")), []byte("\r"))
+			if matchLine(line, s.query, s.pattern) {
+				if reason := s.addHit(rel, lineNumber, line); reason != "" {
+					return reason, nil
+				}
 			}
-			out.WriteString(hit)
-			*hits++
 		}
-		lineStart++
-		line = line[:0]
-		overflow, longLine = false, false
+		lineNumber++
+		s.spill = s.spill[:0]
+		overflow = false
 		if readErr != nil {
 			return "", nil
 		}
@@ -573,9 +558,25 @@ func matchLine(line, query []byte, pattern *regexp.Regexp) bool {
 	return bytes.Contains(line, query)
 }
 
-func formatSearchHit(rel string, lineNumber int, line []byte) string {
+func (s *fileSearch) addHit(rel string, lineNumber int, line []byte) string {
+	if s.hits >= s.limit {
+		return fmt.Sprintf("result limit (max_results=%d)", s.limit)
+	}
 	if len(line) > 16<<10 {
 		line = []byte(truncateUTF8Text(string(line), 16<<10, true))
 	}
-	return fmt.Sprintf("%s:%d:%s\n", rel, lineNumber, line)
+	var digits [20]byte
+	number := strconv.AppendInt(digits[:0], int64(lineNumber), 10)
+	const hitBudget = maxToolOutput - (1 << 10)
+	if s.out.Len()+len(rel)+len(number)+len(line)+3 > hitBudget {
+		return fmt.Sprintf("output limit (%d KiB)", maxToolOutput>>10)
+	}
+	s.out.WriteString(rel)
+	s.out.WriteByte(':')
+	s.out.Write(number)
+	s.out.WriteByte(':')
+	s.out.Write(line)
+	s.out.WriteByte('\n')
+	s.hits++
+	return ""
 }

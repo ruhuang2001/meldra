@@ -10,12 +10,30 @@ model's judgment.
 
 | Area | Suite |
 | --- | --- |
+| Workspace search, edit and task recovery | `scripts/capability-e2e.py` |
 | Web fetch and search | `scripts/web-e2e.py` |
 | Stream JSON and approval resume | `scripts/capability-e2e.py --stream-json --only stream-json` |
 | Responses and Chat Completions providers | `scripts/provider-compat-e2e.py` |
 | MCP and skills | `scripts/mcp-check.py`, `scripts/skills-e2e.py` |
 | Interactive MCP flows | `scripts/mcp-auth-interaction-e2e.py` |
 | Store capacity and recovery | `go test -race ./internal/store` |
+
+## Workspace and task recovery
+
+To reproduce the CI smoke test, choose a fresh output directory:
+
+```sh wrap
+CGO_ENABLED=0 make build
+MELDRA_DISABLE_UPDATE_CHECK=1 python3 -B scripts/capability-e2e.py --binary dist/meldra --output /tmp/meldra-cli-smoke \
+  --only search-and-edit --only plan-denials --only workspace-edit-policy \
+  --only reference-resume --only nested-retry
+```
+
+The loopback provider uses the search result to request the matching line.
+The harness checks the edited bytes, untouched files and tool history read by
+a fresh CLI process. The other scenarios check denied effects, permission
+boundaries, attachment snapshots on resume and retries after discovering
+nested instructions. CI retains `report.json` without the fixture homes.
 
 ## Web tools
 
@@ -62,8 +80,8 @@ for the dedicated compatibility scenarios and retained wire/ledger evidence.
 
 ## MCP
 
-`make check` covers Go race tests, the real-binary MCP and application E2E
-suites, and the 75% coverage gate. `scripts/mcp-check.py` defines suite selection;
+`make check` runs Go race tests and the real-binary MCP and application E2E
+suites. `scripts/mcp-check.py` defines suite selection;
 each report records `suite_order` and omitted checks. Suites write a fresh
 `.artifacts/checks/mcp-check-*` directory. Override it with
 `make check CHECK_DIR=/path/to/checks` or

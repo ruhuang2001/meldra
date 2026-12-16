@@ -138,7 +138,7 @@ class Origin:
         context.load_cert_chain(self.cert, private)
         self.https.socket = context.wrap_socket(self.https.socket, server_side=True)
         for server in (self.http, self.https):
-            threading.Thread(target=server.serve_forever, daemon=True).start()
+            threading.Thread(target=server.serve_forever, kwargs={'poll_interval': 0.02}, daemon=True).start()
     def url(self, path, host='public.example'):
         return f'http://{host}:{self.http.server_port}{path}'
     def attach(self, case, hosted=False):
@@ -454,8 +454,8 @@ def proxy_tunnel(binary, output, origin):
             upstream.close()
     proxy = Proxy(('127.0.0.1', 0), ProxyHandler)
     http_proxy = Proxy(('127.0.0.1', 0), ProxyHandler)
-    threading.Thread(target=proxy.serve_forever, daemon=True).start()
-    threading.Thread(target=http_proxy.serve_forever, daemon=True).start()
+    for server in (proxy, http_proxy):
+        threading.Thread(target=server.serve_forever, kwargs={'poll_interval': 0.02}, daemon=True).start()
     try:
         with Case(binary, output, 'proxy-tunnel', [{'calls': [('web_fetch', {'url': 'http://public.example:8080/to-https'})]}, {}]) as case:
             origin.attach(case)

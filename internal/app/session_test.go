@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -178,6 +179,16 @@ func TestAllStrictToolSchemasUseArrayRequired(t *testing.T) {
 	}
 	tools := append(w.ToolDefinitions(), NewSessionTools(session, store).ToolDefinitions()...)
 	for _, tool := range tools {
+		properties := tool.Parameters["properties"].(map[string]any)
+		required := tool.Parameters["required"].([]string)
+		if len(properties) != len(required) {
+			t.Errorf("tool %s has %d properties but %d required fields", tool.Name, len(properties), len(required))
+		}
+		for name := range properties {
+			if !slices.Contains(required, name) {
+				t.Errorf("tool %s does not require %s", tool.Name, name)
+			}
+		}
 		encoded, err := json.Marshal(tool.Parameters)
 		if err != nil {
 			t.Fatal(err)

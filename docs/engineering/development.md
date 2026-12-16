@@ -2,21 +2,22 @@
 title: "Development"
 ---
 
-Requires Go 1.26.11. Local CI uses [uv](https://docs.astral.sh/uv/getting-started/installation/)
+Requires Go 1.26.12. Local CI uses [uv](https://docs.astral.sh/uv/getting-started/installation/)
 and the `python3` on your `PATH` (3.10 or
 newer); no specific minor version is required. Only the optional live browser
 checks need Python 3.11+ to read TOML credentials configuration. Building the
 binary itself requires only Go.
 
 ```bash
-make check           # formatting, vet, modules, race tests, E2E suites, coverage, and build
+make check           # formatting, vet, modules, race tests, E2E suites, and build
 make install-hooks   # enable .githooks for pre-commit and pre-push checks
 make check-staged    # quick checks of staged whitespace and Go formatting
 make check-local-ci  # full make check in a temporary copy of the index
 ```
 
-The test suite must maintain at least 75% statement coverage. Repeatable JSONL
-test logs can be retained with
+Add regressions that verify observable behavior, including failure paths and
+persisted state. Each E2E suite must report at least one scenario and every
+scenario must pass. To retain repeatable JSONL test logs, run
 `go test -race -json -count=3 -timeout=5m ./...`; real-model quality evaluations
 are outside the deterministic suite.
 
@@ -24,7 +25,7 @@ are outside the deterministic suite.
 
 **Unreleased:** Run `python3 -B scripts/rsi-nightly.py` for an offline report. It builds an archive
 of the **local `main` commit**, not working files or the remote branch. Warm the
-Go toolchain and module cache with `GOTOOLCHAIN=go1.26.11 go build -o /dev/null .`
+Go toolchain and module cache with `GOTOOLCHAIN=go1.26.12 go build -o /dev/null .`
 first. No provider key, customer log, auto-approval, Git write to the checkout,
 or release is involved. Scratch sessions and synthetic project copies are removed.
 The private report is `.artifacts/rsi/YYYY-MM-DD-offline/report.json`.
@@ -230,7 +231,7 @@ rewrite working files. Full local checks time out after 15 minutes and stop
 their process group; set `MELDRA_LOCAL_CI_TIMEOUT` to a positive number of
 seconds to adjust this limit.
 
-**Unreleased:** snapshot checks retain logs, reports, and `coverage.out` in a
+**Unreleased:** snapshot checks retain logs and reports in a
 unique `.artifacts/checks/local-ci-*` directory outside the disposable sources,
 including on failure or timeout. Set the `CHECK_DIR` environment variable to
 choose the parent evidence directory. Verification rejects Python `-O` and
@@ -263,13 +264,15 @@ explicitly and retain unsuccessful attempts when reporting reliability.
 
 **Unreleased (CI configuration):** Remote CI splits race tests across three Ubuntu
 jobs. Two partition `internal/app` with complementary `-run` / `-skip` filters:
-command/process/output/verification tests and everything else (including new
-tests, examples, and fuzz seeds). The third covers every other package discovered
-by `go list ./...` and runs fresh non-race storage tests, verification-script
-regressions, a CGO-disabled build, and the pinned vulnerability scan. No existing remote check is omitted. Logs
-are retained for seven days. Formatting, dependency tidiness, standalone vet,
-E2E, and coverage remain in full local/release checks; `go test` also runs its
-default vet checks remotely.
+command, hook, process, output and verification tests on one shard, everything
+else (including new tests, examples and fuzz seeds) on the other. The first also
+runs verification-script regressions. The third runs uncached race tests for all
+other packages, checks source comments, builds with CGO disabled and runs the
+[offline CLI scenarios](./verification/local-e2e-suites.md#workspace-and-task-recovery)
+against that binary. It also runs the pinned vulnerability scan. CI keeps logs
+and the scenario report for seven days. Formatting, dependency tidiness,
+standalone vet and the full E2E suites run locally and during release checks;
+`go test` also runs its default vet checks remotely.
 
 Only the latest run for each PR continues; every eligible `main` push has its
 own concurrency group, including pending runs. Draft PRs wait until ready for
@@ -338,21 +341,21 @@ before merging.
 `make check-fast` provides local feedback. It currently
 runs ordinary Go tests and selected non-MCP E2E suites, including PTY exit checks.
 The [driver](https://github.com/ruhuang2001/meldra/blob/main/scripts/mcp-check.py) and
-its report's `suite_order` identify the selected suites. It skips race, coverage, and MCP-specific E2E
-suites and does not replace `coverage.out`. Run the full `make check` before
-submitting changes.
+its report's `suite_order` identify the selected suites. It skips race, MCP,
+web, provider compatibility and quality-of-life suites. Run the full `make check`
+before submitting changes.
 
 Full checks run up to three independent E2E suites concurrently with separate
-HOME, XDG, temporary, and coverage directories. Use `make check E2E_WORKERS=1`
+HOME, XDG and temporary directories. Use `make check E2E_WORKERS=1`
 on constrained machines. Reports, timings, logs, and checksums are retained in
 `.artifacts/checks`.
 
-Expensive suites, starting with compaction and capability, are
+Expensive suites, starting with MCP OAuth, MCP and compaction, are
 submitted first; `report.json` records `suite_order` alongside suite timings.
 On a 12-core development machine, try `make check E2E_WORKERS=6`; the default
 remains three for smaller machines. Shared capability fixtures preserve the
 harness's `GORACE` and update-check controls, avoiding the race runtime's
-per-process exit sleep while retaining race instrumentation and coverage.
+per-process exit sleep while retaining race instrumentation.
 
 `make check` skips deliberately slow E2E scenarios (currently
 `serve-approval-budget`, which waits 121s past the old fixed call deadline).

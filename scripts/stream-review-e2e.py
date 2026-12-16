@@ -192,7 +192,7 @@ def mcp_http(binary, output, variant):
                     self.wfile.write(payload)
             server = http.server.ThreadingHTTPServer(('127.0.0.1',0),Handler)
             server.fixture_index = index
-            threading.Thread(target=server.serve_forever,daemon=True).start()
+            threading.Thread(target=server.serve_forever, kwargs={'poll_interval': 0.02}, daemon=True).start()
             servers.append(server)
         try:
             config = {'url':'http://127.0.0.1:'+str(servers[0].server_port)+'/mcp','bearer_token_env':'FIXTURE_AUTH'}

@@ -71,7 +71,7 @@ def run_case(binary, output, name):
     model.requests, model.errors, model.advertised, model.authorization = [], [], [], []
     model.steps = []
     model.response_index = 0
-    threading.Thread(target=model.serve_forever, daemon=True).start()
+    threading.Thread(target=model.serve_forever, kwargs={'poll_interval': 0.02}, daemon=True).start()
     base = 'http://127.0.0.1:' + str(model.server_port) + '/v1'
     (home / 'config.toml').write_text('model="fixture"\nbase_url="' + base + '"\nallow_insecure_base_url=true\n')
     (home / 'config.toml').chmod(0o600)

@@ -186,7 +186,8 @@ func (w *Workspace) resolve(name string, write bool) (string, error) {
 		p = filepath.Join(w.root, p)
 	}
 	p = filepath.Clean(p)
-	if !within(w.root, p) {
+	rel, err := filepath.Rel(w.root, p)
+	if err != nil || !filepath.IsLocal(rel) {
 		return "", fmt.Errorf("path escapes workspace")
 	}
 	for _, protected := range w.protected {
@@ -194,14 +195,13 @@ func (w *Workspace) resolve(name string, write bool) (string, error) {
 			return "", fmt.Errorf("access to Meldra configuration and sessions is forbidden")
 		}
 	}
-	rel, _ := filepath.Rel(w.root, p)
-	for _, part := range strings.Split(rel, string(filepath.Separator)) {
+	parts := strings.Split(rel, string(filepath.Separator))
+	for _, part := range parts {
 		if strings.EqualFold(part, ".git") {
 			return "", fmt.Errorf("access to .git is forbidden")
 		}
 	}
 	current := w.root
-	parts := strings.Split(rel, string(filepath.Separator))
 	for index, part := range parts {
 		if part == "." || part == "" {
 			continue

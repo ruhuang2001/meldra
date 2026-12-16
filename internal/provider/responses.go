@@ -35,7 +35,6 @@ type Stream interface {
 	Err() error
 	Close() error
 }
-type responseStream = Stream
 
 type wireResult struct {
 	Response          *responses.Response

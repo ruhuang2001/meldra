@@ -134,9 +134,15 @@ def wait_snapshot(case, client, predicate, timeout=15):
     raise AssertionError('snapshot did not reach expected state: ' + str(snapshot(case)))
 
 
+def wait_idle(client, marker, after=0):
+    client.wait(marker, after=after)
+    client.wait('Ready' if client.terminal else 'You', after=client.transcript.index(marker.encode(), after))
+
+
 def turn(case, client, text, marker, messages):
+    after = len(client.transcript)
     client.send(text)
-    client.wait(marker)
+    wait_idle(client, marker, after)
     return wait_snapshot(case, client, lambda value: len(value.get('messages', [])) >= messages)[1]
 
 
@@ -176,7 +182,7 @@ def tool_steps(text='FIRST_READY'):
 
 
 def seed(case, client):
-    client.wait('FIRST_READY')
+    wait_idle(client, 'FIRST_READY')
     wait_snapshot(case, client, lambda value: len(value.get('messages', [])) == 2)
     return turn(case, client, 'SECOND_ORIGINAL_REQUEST', 'SECOND_READY', 4)
 
@@ -387,12 +393,10 @@ def steering(binary, output):
 def compact_controls(binary, output):
     with Case(binary, output, 'early-compact-pty', [{'text': 'SHORT_READY'}, {'text': 'AFTER_NOOP_READY'}]) as case:
         with Interactive(case, terminal=True) as client:
-            client.wait('SHORT_READY')
+            wait_idle(client, 'SHORT_READY')
             wait_snapshot(case, client, lambda value: len(value.get('messages', [])) == 2)
             client.send('/compact')
-            deadline = time.monotonic() + 2
-            while time.monotonic() < deadline:
-                client.read(0.03)
+            client.wait('No older messages to compact')
             client.send('Continue after no-op compaction.')
             client.wait('AFTER_NOOP_READY')
             client.finish()
@@ -430,15 +434,8 @@ def validation(binary, output):
                 before = seed(case, client)
                 client.send('/compact')
                 case.wait_requests(4)
-                deadline = time.monotonic() + 10
-                while client.process.poll() is None and time.monotonic() < deadline:
-                    client.read(0.03)
-                    transcript = client.transcript.decode(errors='replace').lower()
-                    if any(word in transcript for word in ('compact failed', 'compaction failed', 'summary', 'provider_failure', 'incomplete')):
-                        break
-                if client.process.poll() is None:
-                    client.process.stdin.close()
-                wait_exit(client)
+                client.wait('Compaction failed:')
+                client.finish()
             assert stable_session(snapshot(case)[1]) == stable_session(before), name
             assert not (case.workspace / 'FORBIDDEN.txt').exists()
             assert not compactions(ledger(case))

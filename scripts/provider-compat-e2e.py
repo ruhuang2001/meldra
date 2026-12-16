@@ -84,7 +84,7 @@ def scenario(binary, output, mode):
                     self.send_error(500)
 
         case.server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Handler)
-        threading.Thread(target=case.server.serve_forever, daemon=True).start()
+        threading.Thread(target=case.server.serve_forever, kwargs={'poll_interval': 0.02}, daemon=True).start()
         cap.write(case.state / 'config.toml', f'model="compat-fixture"\nbase_url="http://127.0.0.1:{case.server.server_port}/v1"\nallow_insecure_base_url=true\n').chmod(0o600)
         cap.write(case.workspace / 'fixture.txt', 'PROVIDER_FIXTURE\n')
         result = case.chat('Read the fixture', flags=['--mode', 'plan'], success=mode not in ('partial-error', 'missing-id', 'duplicate-call-id'))
@@ -230,7 +230,7 @@ def chat_scenario(binary, output, mode):
                     self.send_error(500)
 
         case.server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Handler)
-        threading.Thread(target=case.server.serve_forever, daemon=True).start()
+        threading.Thread(target=case.server.serve_forever, kwargs={'poll_interval': 0.02}, daemon=True).start()
         selection = 'provider_api="chat-completions"\n'
         if mode == 'auto-stream-tools':
             selection = ''

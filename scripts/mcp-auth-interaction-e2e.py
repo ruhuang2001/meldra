@@ -207,7 +207,7 @@ def setup(output, name):
     server.bad_pkce = False
     server.main_calls = server.token_serial = 0
     server.provider_requests, server.token_requests, server.auth_headers = [], [], []
-    threading.Thread(target=server.serve_forever, daemon=True).start()
+    threading.Thread(target=server.serve_forever, kwargs={'poll_interval': 0.02}, daemon=True).start()
     (home / 'config.toml').write_text('model="fixture"\nbase_url="' + server.url + '/v1"\nallow_insecure_base_url=true\n')
     (home / 'config.toml').chmod(0o600)
     env = {k: v for k, v in os.environ.items() if not k.startswith(('MELDRA_', 'OPENAI_'))}

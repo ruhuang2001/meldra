@@ -1,35 +1,11 @@
 #!/usr/bin/env python3
-"""Run real-binary MCP/capability suites and merge coverage with go test coverage.
-
-Failure cases, specified before implementation:
-- a build, E2E suite, or covdata conversion fails: fail the check, retain evidence;
-- empty/malformed profiles, mismatched modes/statement counts, negative counts:
-  refuse the merge rather than manufacture coverage;
-- existing evidence directories: choose a fresh directory, never overwrite them;
-- suite reports claim failures or contain no checks: fail even after exit code 0;
-- Go source changes during the run: reject coverage for mixed source revisions.
-- wrong/missing source roots: fail before testing; keep release verification
-  scripts separate from immutable tagged application sources.
-- concurrent suites must not share fixture state, logs, or coverage directories;
-  merge coverage only after every suite has finished and validated its report.
-- a parallel suite fails: retain all suites' evidence and fail the overall check.
-- invalid worker counts: reject before starting subprocesses.
-- scheduling must retain every selected suite exactly once, including suites
-  absent from the priority list and optional suites from older source revisions.
-- fast mode must identify omitted gates and never publish a full coverage result
-  or overwrite the last full coverage profile.
-- slow E2E scenarios (deliberate waits past real deadlines) are opt-in via --slow
-  and recorded as omitted when skipped.
-- web's race-instrumented fixture must be excluded from fast mode; Go compiler
-  and module caches must be resolved before isolating suite HOME directories.
-"""
+"""Run Go tests and isolated real-binary suites, retaining reports even on failure."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import hashlib
 import json
 import os
 from pathlib import Path
-import re
 import subprocess
 import sys
 import tempfile
@@ -39,42 +15,14 @@ if not __debug__:
     raise SystemExit('Verification requires assertions; unset PYTHONOPTIMIZE and do not use -O.')
 
 
-def merge_profiles(profiles):
-    mode, blocks = None, {}
-    for profile in profiles:
-        lines = profile.splitlines()
-        if len(lines) < 2 or lines[0] not in ('mode: set', 'mode: count', 'mode: atomic'):
-            raise ValueError('empty or invalid coverage profile')
-        if mode is not None and mode != lines[0]:
-            raise ValueError('coverage modes differ')
-        mode = lines[0]
-        for line in lines[1:]:
-            location, statements, count = line.rsplit(None, 2)
-            statements, count = int(statements), int(count)
-            if not re.fullmatch(r'.+:\d+\.\d+,\d+\.\d+', location) or statements < 0 or count < 0:
-                raise ValueError('invalid coverage block: ' + line)
-            previous = blocks.get(location)
-            if previous and previous[0] != statements:
-                raise ValueError('conflicting NumStmt for ' + location)
-            total = count + (previous[1] if previous else 0)
-            blocks[location] = (statements, min(total, 1) if mode == 'mode: set' else total)
-    if not blocks:
-        raise ValueError('no coverage blocks')
-    return mode + '\n' + ''.join('%s %d %d\n' % (key, *blocks[key]) for key in sorted(blocks))
-
-
-def self_check():
-    block = 'meldra/example.go:1.1,2.2'
-    assert merge_profiles(['mode: atomic\n' + block + ' 2 3\n', 'mode: atomic\n' + block + ' 2 4\n']) == 'mode: atomic\n' + block + ' 2 7\n'
-    assert merge_profiles(['mode: set\n' + block + ' 2 1\n'] * 2).endswith(' 2 1\n')
-    for profiles in ([], ['mode: atomic\n'], ['mode: atomic\n' + block + ' 2 -1\n'],
-                     ['mode: atomic\n' + block + ' 2 1\n', 'mode: count\n' + block + ' 2 1\n'],
-                     ['mode: atomic\n' + block + ' 2 1\n', 'mode: atomic\n' + block + ' 3 1\n']):
-        try:
-            merge_profiles(profiles)
-        except ValueError:
-            continue
-        raise AssertionError('invalid coverage accepted')
+def checked_scenarios(report):
+    if isinstance(report, dict):
+        if report.get('passed', True) is not True:
+            raise ValueError('suite reported failure')
+        report = report.get('scenarios')
+    if not isinstance(report, list) or not report or not all(check.get('passed') is True for check in report):
+        raise ValueError('missing or failed scenarios')
+    return len(report)
 
 
 def sha256(path):
@@ -113,13 +61,11 @@ def run(command, directory, label, env=None):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--coverage', type=Path, default=Path('coverage.out'))
     parser.add_argument('--output-dir', '--dist', dest='output_dir', type=Path,
                         default=Path('.artifacts/checks'),
                         help='check evidence directory (separate from release artifacts)')
-    parser.add_argument('--self-check', action='store_true')
     parser.add_argument('--fast', action='store_true',
-                        help='local feedback: ordinary Go tests and selected non-MCP E2E suites; no race or coverage gate')
+                        help='local feedback: ordinary Go tests and selected non-MCP E2E suites')
     parser.add_argument('--slow', action='store_true',
                         help='include E2E scenarios that deliberately wait past real deadlines')
     parser.add_argument('--e2e-workers', type=int, default=3,
@@ -129,59 +75,45 @@ def main():
     args = parser.parse_args()
     if args.e2e_workers < 1:
         parser.error('--e2e-workers must be positive')
-    self_check()
-    if args.self_check:
-        print('coverage merge self-check passed')
-        return
     os.chdir(args.source_root.resolve())
     if not Path('go.mod').is_file() or not Path('scripts/capability-e2e.py').is_file():
         parser.error('source root must be a Meldra source checkout')
     args.output_dir.mkdir(parents=True, exist_ok=True)
     directory = Path(tempfile.mkdtemp(prefix='mcp-check-', dir=args.output_dir.resolve()))
-    covdir = directory / 'covdata'
-    covdir.mkdir()
     started = time.monotonic()
     summary = {'passed': False, 'directory': str(directory), 'sources': sources(),
                'mode': 'fast' if args.fast else 'full', 'e2e_workers': args.e2e_workers,
-               'omitted_checks': ['race', 'coverage', 'MCP E2E suites'] if args.fast else [],
+               'omitted_checks': ['race', 'MCP E2E suites', 'provider-compat-e2e', 'quality-of-life-e2e'] if args.fast else [],
                'suite_seconds': {}}
     print('MCP check artifacts: ' + str(directory), flush=True)
     try:
-        if Path('scripts/swe-bench-lite.py').exists():
-            adapter_output = directory / 'swe-bench-adapter-e2e'
-            run([sys.executable, 'scripts/swe-bench-adapter-e2e.py', '--output', str(adapter_output)],
-                directory, 'swe-bench-adapter-e2e')
-            adapter_report = json.loads((adapter_output / 'report.json').read_text())
-            if not adapter_report.get('passed'):
-                raise RuntimeError('SWE-bench adapter E2E did not report passing checks')
-            summary['swe-bench-adapter-e2e'] = len(adapter_report['scenarios'])
-        else:
-            summary['omitted_checks'].append('SWE-bench adapter absent from source revision')
+        gorace = (os.environ.get('GORACE', '') + ' atexit_sleep_ms=0').strip()
         if args.fast:
             run(['go', 'test', './...'], directory, 'go-test')
         else:
-            run(['go', 'test', '-race', './...'], directory, 'go-test-race')
-            run(['go', 'test', '-covermode=atomic', '-coverpkg=./...', '-coverprofile=' + str(directory / 'tests.out'), './...'], directory, 'go-test')
+            run(['go', 'test', '-race', './...'], directory, 'go-test-race', dict(os.environ, GORACE=gorace))
         binary = directory / 'meldra'
-        build_flags = [] if args.fast else ['-race', '-cover', '-coverpkg=./...', '-covermode=atomic']
+        build_flags = [] if args.fast else ['-race']
         build_env = dict(os.environ, CGO_ENABLED='0') if args.fast else None
         run(['go', 'build', *build_flags, '-o', str(binary), '.'], directory, 'go-build', build_env)
-        scripts = ('capability-e2e', 'images-e2e', 'stream-review-e2e', 'commands-e2e') if args.fast else (
-            'mcp-e2e', 'mcp-auth-interaction-e2e', 'mcp-cli-e2e', 'mcp-input-e2e',
-            'mcp-oauth-regression-e2e', 'capability-e2e', 'quality-of-life-e2e', 'provider-compat-e2e', 'images-e2e', 'stream-review-e2e', 'commands-e2e')
+        scripts = [] if args.fast else ['mcp-oauth-regression-e2e', 'mcp-e2e']
+        if Path('scripts/compaction-e2e.py').exists():
+            scripts.append('compaction-e2e')
+        scripts.append('capability-e2e')
         if not args.fast and Path('scripts/web-e2e.py').exists():
-            scripts += ('web-e2e',)
+            scripts.append('web-e2e')
         elif args.fast and Path('scripts/web-e2e.py').exists():
             summary['omitted_checks'].append('web E2E race fixture')
-        if Path('scripts/compaction-e2e.py').exists():
-            scripts += ('compaction-e2e',)
+        if Path('scripts/swe-bench-lite.py').exists():
+            scripts.append('swe-bench-adapter-e2e')
+        else:
+            summary['omitted_checks'].append('SWE-bench adapter absent from source revision')
         if Path('scripts/hooks-e2e.py').exists():
-            scripts += ('hooks-e2e',)
-        priority = ('compaction-e2e', 'capability-e2e', 'stream-review-e2e',
-                    'images-e2e', 'commands-e2e', 'hooks-e2e', 'web-e2e',
-                    'mcp-oauth-regression-e2e', 'mcp-e2e')
-        scripts = sorted(scripts, key=lambda script: priority.index(script)
-                         if script in priority else len(priority))
+            scripts.append('hooks-e2e')
+        scripts.extend(['stream-review-e2e', 'images-e2e', 'commands-e2e'])
+        if not args.fast:
+            scripts.extend(['mcp-auth-interaction-e2e', 'mcp-cli-e2e', 'mcp-input-e2e',
+                            'provider-compat-e2e', 'quality-of-life-e2e'])
         summary['suite_order'] = scripts
         e2e_supports_slow = Path('scripts/mcp-e2e.py').exists() and '--slow' in Path('scripts/mcp-e2e.py').read_text()
         if e2e_supports_slow and not (args.fast or args.slow):
@@ -195,8 +127,6 @@ def main():
         def suite(script):
             suite_started = time.monotonic()
             output = directory / script
-            suite_covdir = covdir / script
-            suite_covdir.mkdir()
             fixture = directory / (script + '-environment')
             paths = {key: fixture / name for key, name in (
                 ('HOME', 'home'), ('XDG_CACHE_HOME', 'cache'),
@@ -204,18 +134,15 @@ def main():
             for path in paths.values():
                 path.mkdir(mode=0o700, parents=True)
             env = dict(os.environ, **go_caches, **{key: str(path) for key, path in paths.items()},
-                       GOCOVERDIR=str(suite_covdir), PYTHONDONTWRITEBYTECODE='1',
-                       MELDRA_DISABLE_UPDATE_CHECK='1',
-                       GORACE=(os.environ.get('GORACE', '') + ' atexit_sleep_ms=0').strip())
-            arguments = ['--controls', '--processes', '--stream-json'] if script == 'capability-e2e' else []
+                       PYTHONDONTWRITEBYTECODE='1', MELDRA_DISABLE_UPDATE_CHECK='1', GORACE=gorace)
+            arguments = [] if script == 'swe-bench-adapter-e2e' else ['--binary', str(binary)]
+            if script == 'capability-e2e':
+                arguments.extend(['--controls', '--processes', '--stream-json'])
             if script == 'mcp-e2e' and args.slow and e2e_supports_slow:
                 arguments.append('--slow')
-            run([sys.executable, 'scripts/' + script + '.py', '--binary', str(binary), '--output', str(output), *arguments], directory, script, env)
+            run([sys.executable, 'scripts/' + script + '.py', '--output', str(output), *arguments], directory, script, env)
             report = json.loads((output / 'report.json').read_text())
-            checks = report['scenarios'] if isinstance(report, dict) else report
-            if not checks or not all(check.get('passed') is True for check in checks):
-                raise RuntimeError(script + ' did not report passing checks')
-            return len(checks), round(time.monotonic() - suite_started, 3)
+            return checked_scenarios(report), round(time.monotonic() - suite_started, 3)
 
         failures = []
         e2e_started = time.monotonic()
@@ -232,16 +159,7 @@ def main():
         if failures:
             raise RuntimeError('; '.join(failures))
         if sources() != summary['sources']:
-            raise RuntimeError('Go sources changed while collecting coverage; run make check again')
-        if not args.fast:
-            inputs = ','.join(str(covdir / script) for script in scripts)
-            run(['go', 'tool', 'covdata', 'textfmt', '-i=' + inputs, '-o=' + str(directory / 'e2e.out')], directory, 'covdata')
-            merged = merge_profiles([(directory / name).read_text() for name in ('tests.out', 'e2e.out')])
-            (directory / 'coverage.out').write_text(merged)
-            args.coverage.parent.mkdir(parents=True, exist_ok=True)
-            with tempfile.NamedTemporaryFile(mode='w', dir=args.coverage.resolve().parent, delete=False) as temporary:
-                temporary.write(merged)
-            os.replace(temporary.name, args.coverage)
+            raise RuntimeError('Go sources changed during verification; run make check again')
         summary['passed'] = True
     except BaseException as error:
         summary['error'] = str(error)

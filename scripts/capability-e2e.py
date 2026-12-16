@@ -84,7 +84,7 @@ class Case:
                     'MELDRA_HOME': str(self.state), 'TMPDIR': str(self.tmp),
                     'XDG_CACHE_HOME': str(self.home / '.cache'), 'NO_COLOR': '1',
                     'TERM': 'dumb', 'LANG': 'C.UTF-8', 'OPENAI_API_KEY': 'offline-fixture-not-a-credential'}
-        for key in ('GOCOVERDIR', 'GORACE', 'MELDRA_DISABLE_UPDATE_CHECK'):
+        for key in ('GORACE', 'MELDRA_DISABLE_UPDATE_CHECK'):
             if key in os.environ:
                 self.env[key] = os.environ[key]
         self.steps, self.requests, self.errors = list(steps), [], []
@@ -155,7 +155,7 @@ class Case:
                     self.send_error(500)
 
         self.server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Handler)
-        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        threading.Thread(target=self.server.serve_forever, kwargs={'poll_interval': 0.02}, daemon=True).start()
         write(self.state / 'config.toml', f'model="capability-fixture"\nbase_url="http://127.0.0.1:{self.server.server_port}/v1"\nallow_insecure_base_url=true\n').chmod(0o600)
 
     def __enter__(self):
@@ -294,6 +294,41 @@ def replay_reads(binary, output):
         for request, path in zip(case.requests[1:], paths, strict=True):
             assert path + 'a' * 180 in text(request['input'])
             assert len(json.dumps(request, separators=(',', ':')).encode()) <= 128 << 10
+
+
+def search_and_edit(binary, output):
+    def outputs(request):
+        return {item['call_id']: item['output'] for item in request['input'] if item.get('type') == 'function_call_output'}
+
+    def read_hit(_case, request):
+        results = outputs(request)
+        listing = json.loads(results['call_1_0'])
+        assert 'src/config.txt' in listing and 'vendor/config.txt' not in listing, listing
+        hit = results['call_1_1']
+        assert hit == 'src/config.txt:2:版本=old.value\n', hit
+        assert 'CONFIG_SCOPE' in request['instructions'], request['instructions']
+        path, number, _ = hit.split(':', 2)
+        return {'calls': [('read_file', {'path': path, 'offset': int(number), 'limit': 1})]}
+
+    def edit_hit(_case, request):
+        result = outputs(request)['call_2_0']
+        assert result == '     2\t版本=old.value\n[lines 2-2; truncated=true]', result
+        return {'calls': [('edit_file', {'path': 'src/config.txt', 'old_str': 'old.value', 'new_str': 'new.value'})]}
+
+    search = {'query': 'old.value', 'path': None, 'glob': '*.txt', 'regex': False, 'max_results': 1}
+    steps = [{'calls': [('list_files', {'path': None}), ('search_files', search)]}, read_hit, edit_hit, {}]
+    with Case(binary, output, 'search-and-edit', steps) as case:
+        write(case.workspace / 'src/AGENTS.md', 'CONFIG_SCOPE\n')
+        target = write(case.workspace / 'src/config.txt', 'oldXvalue\n版本=old.value\nkeep\n')
+        excluded = [write(case.workspace / path, 'old.value\n') for path in ('vendor/config.txt', 'src/config.ini')]
+        case.chat('Update the matching text configuration.', flags=['--mode=build', '--permissions=workspace-edit'])
+        case.complete()
+        assert target.read_bytes() == 'oldXvalue\n版本=new.value\nkeep\n'.encode()
+        assert all(path.read_bytes() == b'old.value\n' for path in excluded)
+        record, = case.audit()
+        assert record['task']['status'] == 'completed', record['task']
+        assert [(call['name'], call['status']) for call in record['tool_calls']] == [
+            (name, 'succeeded') for name in ('list_files', 'search_files', 'read_file', 'edit_file')]
 
 
 def context_scope(binary, output):
@@ -603,20 +638,21 @@ def control_modes(binary, output, terminal=False):
     with Case(binary, output, name, steps) as case:
         with Interactive(case, terminal, ['--permissions', 'workspace-edit']) as client:
             client.wait('INITIAL_MODE_READY')
-            plan_marker = 'PLAN' if terminal else 'Mode: plan'
-            build_marker = 'BUILD' if terminal else 'Mode: build'
+            previous = len(client.transcript)
             client.send('/plan')
-            client.wait(plan_marker)
+            client.wait('PLAN' if terminal else 'Mode: plan', after=previous)
             client.send('PLAN_WORK_REQUEST')
             client.wait('PLAN_MODE_DONE')
             assert not (case.workspace / 'mode.txt').exists(), 'Plan command allowed workspace mutation'
+            previous = len(client.transcript)
             client.send('/build')
-            client.wait(build_marker)
+            client.wait('BUILD' if terminal else 'Mode: build', after=previous)
             client.send('BUILD_WORK_REQUEST')
             client.wait('BUILD_MODE_DONE')
             assert (case.workspace / 'mode.txt').read_text() == 'build write\n'
             client.finish()
-        case.audit()
+        record, = case.audit()
+        assert [run['config']['mode'] for run in record['runs']] == ['build', 'plan', 'build'], record['runs']
         case.complete()
 
 
@@ -1154,7 +1190,7 @@ def main():
     binary, output = args.binary.resolve(), args.output.resolve()
     output.mkdir(parents=True, exist_ok=False)
     scenarios = {'context-scope': context_scope, 'context-rejects': context_rejects, 'root-instructions': root_instructions,
-                 'replay-reads': replay_reads,
+                 'replay-reads': replay_reads, 'search-and-edit': search_and_edit,
                  'plan-denials': plan_denials, 'plan-metadata': plan_metadata, 'plan-no-mcp-start': plan_no_mcp_start,
                  'plan-mcp-server': plan_mcp_server,
                  'workspace-edit-policy': permission_profile, 'explicit-references': references,

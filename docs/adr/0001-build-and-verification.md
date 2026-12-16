@@ -10,7 +10,9 @@ Release verification takes its driver from the reviewed workflow revision and ch
 
 Each main-branch run gets its own concurrency group so a later push cannot evict a pending check. Complementary app test filters place expensive process and output tests on one shard and keep new tests, examples, and fuzz seeds covered. One shard writes the Go cache. Other shards can restore a compatible prefix after dependency changes because Go hashes its compilation inputs. Running a pinned govulncheck through Go reuses the compiler cache.
 
-The staged check exports the index and creates an index in the exported tree for source fingerprinting. Cleanup signals the entire helper process group even after Make exits because descendants can remain alive. The full check runs race and coverage tests separately to reduce contention in timing-sensitive fixtures. E2E workers run independent suite processes with their own homes, workspaces, logs, ports and coverage. They resolve shared Go cache paths before changing HOME. Pass explicit harness controls into isolated environments and disable the race runtime’s one-second exit sleep in short-lived helpers.
+The staged check exports the index and creates an index in the exported tree for source fingerprinting. Cleanup signals the entire helper process group even after Make exits because descendants can remain alive. The full check runs Go tests once with race detection. CI exercises the CGO-disabled binary against an offline provider to verify effects on disk and across restarts. Empty or failed scenario reports fail verification even when the script exits successfully.
+
+E2E workers run independent suite processes with their own homes, workspaces, logs and ports. They resolve shared Go cache paths before changing HOME. Pass explicit harness controls into isolated environments and disable the race runtime’s one-second exit sleep in short-lived helpers.
 
 Start expensive suites first within the selection for the current mode and source revision. Historical tags can lack newer suites or command-line flags. Probe for support before requesting opt-in scenarios that wait past real deadlines.
 

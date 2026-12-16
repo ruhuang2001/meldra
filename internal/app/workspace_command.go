@@ -281,14 +281,12 @@ func allowedGo(args []string) bool {
 	}
 }
 
+var gitLogCount = regexp.MustCompile(`^-[1-9][0-9]*$`)
+var gitTreeRef = regexp.MustCompile(`^(HEAD~\d+|[0-9a-f]{7,40})$`)
+
 func allowedGit(args []string) bool {
-	if len(args) == 0 {
+	if len(args) == 0 || !allSafeArgs(args[1:]) {
 		return false
-	}
-	for _, argument := range args[1:] {
-		if !allSafeArgs([]string{argument}) {
-			return false
-		}
 	}
 	switch args[0] {
 	case "status":
@@ -301,7 +299,7 @@ func allowedGit(args []string) bool {
 		return allowedGitLsTree(args[1:])
 	case "log":
 		for _, argument := range args[1:] {
-			if argument == "--oneline" || argument == "--stat" || argument == "--" || regexp.MustCompile(`^-[1-9][0-9]*$`).MatchString(argument) {
+			if argument == "--oneline" || argument == "--stat" || argument == "--" || gitLogCount.MatchString(argument) {
 				continue
 			}
 			return false
@@ -319,7 +317,7 @@ func allowedGitLsTree(args []string) bool {
 		case argument == "--name-only":
 			names = true
 		case argument == "-r" || argument == "--long":
-		case argument == "HEAD" || regexp.MustCompile(`^(HEAD~\d+|[0-9a-f]{7,40})$`).MatchString(argument):
+		case argument == "HEAD" || gitTreeRef.MatchString(argument):
 			refs++
 		default:
 			return false
@@ -330,13 +328,7 @@ func allowedGitLsTree(args []string) bool {
 
 func allIn(xs, ok []string) bool {
 	for _, x := range xs {
-		found := false
-		for _, y := range ok {
-			if x == y {
-				found = true
-			}
-		}
-		if !found {
+		if !slices.Contains(ok, x) {
 			return false
 		}
 	}

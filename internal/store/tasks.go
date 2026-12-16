@@ -92,11 +92,10 @@ func (s *Store) GetToolCall(ctx context.Context, id string) (task.ToolCall, erro
 	return getRecord[task.ToolCall](ctx, s.db, "SELECT record FROM tool_calls WHERE id=?", id)
 }
 
-const providerLookupSQL = `SELECT record FROM tool_calls WHERE task_id=? AND json_extract(CAST(record AS TEXT),'$.provider_call_id')=? ORDER BY planned,id LIMIT 1`
-
-func (s *Store) GetToolCallByProviderID(ctx context.Context, taskID, providerID string) (task.ToolCall, error) {
-	return s.GetScopedToolCall(ctx, taskID, providerID, "")
-}
+const providerLookupSQL = `SELECT record FROM tool_calls WHERE task_id=?
+AND json_extract(CAST(record AS TEXT),'$.provider_call_id')=?
+AND COALESCE(json_extract(CAST(record AS TEXT),'$.replay_scope'),'')=?
+ORDER BY planned,id LIMIT 1`
 
 func (s *Store) GetScopedToolCall(ctx context.Context, taskID, providerID, scope string) (task.ToolCall, error) {
 	if !validID(taskID) || providerID == "" {
@@ -105,10 +104,7 @@ func (s *Store) GetScopedToolCall(ctx context.Context, taskID, providerID, scope
 	if len(providerID) > 1024 {
 		return task.ToolCall{}, task.ErrLimit
 	}
-	if scope == "" {
-		return getRecord[task.ToolCall](ctx, s.db, `SELECT record FROM tool_calls WHERE task_id=? AND json_extract(CAST(record AS TEXT),'$.provider_call_id')=? AND COALESCE(json_extract(CAST(record AS TEXT),'$.replay_scope'),'')='' ORDER BY planned,id LIMIT 1`, taskID, providerID)
-	}
-	return getRecord[task.ToolCall](ctx, s.db, `SELECT record FROM tool_calls WHERE task_id=? AND json_extract(CAST(record AS TEXT),'$.provider_call_id')=? AND json_extract(CAST(record AS TEXT),'$.replay_scope')=? ORDER BY planned,id LIMIT 1`, taskID, providerID, scope)
+	return getRecord[task.ToolCall](ctx, s.db, providerLookupSQL, taskID, providerID, scope)
 }
 
 func (s *Store) LatestToolCalls(ctx context.Context, id string) ([]task.ToolCall, error) {
@@ -185,16 +181,16 @@ func queryRecords[T any](ctx context.Context, q rowsQueryer, query string, args 
 	}
 	defer rows.Close()
 	out := []T{}
+	var raw sql.RawBytes
+	var zero T
 	for rows.Next() {
-		var raw []byte
 		if err := rows.Scan(&raw); err != nil {
 			return nil, err
 		}
-		var item T
-		if err := json.Unmarshal(raw, &item); err != nil {
+		out = append(out, zero)
+		if err := json.Unmarshal(raw, &out[len(out)-1]); err != nil {
 			return nil, fmt.Errorf("corrupt task record: %w", err)
 		}
-		out = append(out, item)
 	}
 	return out, rows.Err()
 }

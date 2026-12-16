@@ -85,18 +85,18 @@ notes live under `docs/engineering/` and stay out of the public sidebar.
 
 ## Development
 
-Building needs only Go 1.26.11. Local CI also requires Python 3.10+ and
+Building needs only Go 1.26.12. Local CI also requires Python 3.10+ and
 [uv](https://docs.astral.sh/uv/getting-started/installation/). See the
 [development guide](docs/engineering/development.md) for CI, hooks, and release workflows.
 
 ```sh
 make check-fast       # local Go checks and selected non-MCP E2E suites
-make check            # full race, E2E, coverage, and build gate
+make check            # full race, offline E2E, and build checks
 make check E2E_WORKERS=1  # run independent E2E suites serially
 make check E2E_SLOW=1     # also run deliberately slow E2E scenarios
 ```
 
-`make check-fast` skips race, coverage, and MCP-specific E2E suites. Run
+`make check-fast` skips race and MCP-specific E2E suites. Run
 `make check` before submitting changes. See
 [Maintaining the documentation](docs/engineering/documentation.md) for Mintlify preview and
 validation.

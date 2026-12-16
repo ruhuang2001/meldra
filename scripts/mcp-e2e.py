@@ -229,7 +229,7 @@ def run_case(binary, output, name, mode='ok', approval='auto', two=False, transp
         server.steps.append(('other', 'echo', 'ok', 'call_2'))
     if bad:
         server.steps = []
-    threading.Thread(target=server.serve_forever, daemon=True).start()
+    threading.Thread(target=server.serve_forever, kwargs={'poll_interval': 0.02}, daemon=True).start()
     url = 'http://127.0.0.1:' + str(server.server_port)
     (home / 'config.toml').write_text('model = "fixture"\nbase_url = "' + url + '/v1"\nallow_insecure_base_url = true\n')
     def stdio(key):

@@ -3,8 +3,8 @@ package app
 import (
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -12,23 +12,24 @@ import (
 	"meldra/internal/tool"
 )
 
-func TestCommandPreviewHelper(t *testing.T) {
-	index := slices.Index(os.Args, "--command-preview-helper")
-	if index < 0 {
-		return
-	}
-	t.Setenv("GOCOVERDIR", os.Args[index+2])
-	data, err := os.ReadFile(os.Args[index+1])
-	if err != nil {
-		os.Exit(2)
-	}
-	if _, err := os.Stdout.Write(data); err != nil {
-		os.Exit(3)
-	}
-	os.Exit(0)
-}
-
 func TestCommandPreviewPreservesUTF8AndRawArtifact(t *testing.T) {
+	executable, err := exec.LookPath("cat")
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, _ := testWorkspace(t, t.TempDir(), "", true)
+	w.policy, _ = newRuntimePolicy(ModeBuild, PermissionInteractive)
+	if err := w.SetCommandExecutables([]string{executable}); err != nil {
+		t.Fatal(err)
+	}
+	registry, err := tool.New(w.ToolDefinitions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(map[string]any{"command": executable, "args": []string{"output.bin"}, "timeout": 10})
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, test := range []struct {
 		name      string
 		raw       string
@@ -43,24 +44,7 @@ func TestCommandPreviewPreservesUTF8AndRawArtifact(t *testing.T) {
 		{"replacement exceeds budget", strings.Repeat("a", maxToolOutput-1) + "\xff", strings.Repeat("a", maxToolOutput-1), true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			w, _ := testWorkspace(t, t.TempDir(), "", true)
-			w.policy, _ = newRuntimePolicy(ModeBuild, PermissionInteractive)
-			executable, err := os.Executable()
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := w.SetCommandExecutables([]string{executable}); err != nil {
-				t.Fatal(err)
-			}
 			if err := os.WriteFile(filepath.Join(w.root, "output.bin"), []byte(test.raw), 0600); err != nil {
-				t.Fatal(err)
-			}
-			registry, err := tool.New(w.ToolDefinitions())
-			if err != nil {
-				t.Fatal(err)
-			}
-			raw, err := json.Marshal(map[string]any{"command": executable, "args": []string{"-test.run=^TestCommandPreviewHelper$", "--", "--command-preview-helper", "output.bin", t.TempDir()}, "timeout": 10})
-			if err != nil {
 				t.Fatal(err)
 			}
 			result, err := registry.Invoke(t.Context(), "run_command", raw)

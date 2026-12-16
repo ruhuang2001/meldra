@@ -24,7 +24,7 @@ type fixture struct {
 	workspace string
 }
 
-func setup(t testing.TB) fixture {
+func setupTask(t testing.TB) fixture {
 	t.Helper()
 	s, err := Open(filepath.Join(t.TempDir(), "store"))
 	if err != nil {
@@ -41,11 +41,18 @@ func setup(t testing.TB) fixture {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = l.Close() })
-	run, err := s.StartRun(t.Context(), l, task.Run{TaskID: record.ID, Config: task.Config{Model: "offline", Provider: "fake"}, Executor: "test"})
+	return fixture{s: s, l: l, task: record, workspace: workspace}
+}
+
+func setup(t testing.TB) fixture {
+	t.Helper()
+	f := setupTask(t)
+	run, err := f.s.StartRun(t.Context(), f.l, task.Run{TaskID: f.task.ID, Config: task.Config{Model: "offline", Provider: "fake"}, Executor: "test"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	return fixture{s, l, record, run, workspace}
+	f.run = run
+	return f
 }
 
 func plan(t testing.TB, f fixture, name string, effect task.Effect) task.ToolCall {

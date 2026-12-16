@@ -59,7 +59,7 @@ func webEnvironmentBypasses() []string {
 
 func splitWebProxyBypass(raw string) []string {
 	var entries []string
-	for _, entry := range strings.Split(raw, ",") {
+	for entry := range strings.SplitSeq(raw, ",") {
 		if trimmed := strings.TrimSpace(entry); trimmed != "" {
 			entries = append(entries, trimmed)
 		}
@@ -88,10 +88,6 @@ func hostMatchesBypassPort(host, port string, bypass []string) bool {
 		return true
 	}
 	return false
-}
-
-func hostMatchesPattern(host, pattern string) bool {
-	return hostMatchesPatternPort(host, "", pattern)
 }
 
 func hostMatchesPatternPort(host, port, pattern string) bool {
@@ -145,7 +141,7 @@ func parseScutilProxy(output string) systemWebProxy {
 
 func scutilExceptions(output string) []string {
 	var entries []string
-	for _, line := range strings.Split(output, "\n") {
+	for line := range strings.SplitSeq(output, "\n") {
 		trimmed := strings.TrimSpace(line)
 		if _, value, found := strings.Cut(trimmed, " : "); found && strings.HasSuffix(value, ".dns") {
 			entries = append(entries, strings.TrimSuffix(value, ".dns"))
